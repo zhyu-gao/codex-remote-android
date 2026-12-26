@@ -57,7 +57,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "out/CodexRemote-${VERSION}.apk"
           (cd out && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh out
-          apksigner verify --print-certs "out/CodexRemote-${VERSION}.apk" || true
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "out/CodexRemote-${VERSION}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -73,5 +73,5 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" out/CodexRemote-*.apk out/SHA256SUMS.txt \
             --title "Codex Remote Android ${GITHUB_REF_NAME}" \
-            --notes "Codex Remote 原生 Android 客户端（Kotlin + Jetpack Compose）\n\n- 原生 Compose 浅色界面，系统级键盘 adjustResize 适配\n- 端到端加密直连 Cockpit，支持会话聊天、审批、模型选择\n- 会话内直接切换后续请求账号、查看用量与请求记录\n- 默认服务器：https://115.159.41.122:8001" \
+            --notes $'Codex Remote 原生 Android 客户端（Kotlin + Jetpack Compose）\n\n- 原生 Compose 浅色界面，系统级键盘 adjustResize 适配\n- 端到端加密直连 Cockpit，支持会话聊天、审批、模型选择\n- 会话内直接切换后续请求账号、查看用量与请求记录\n- 默认服务器：https://115.159.41.122:8001' \
             || gh release upload "${GITHUB_REF_NAME}" out/CodexRemote-*.apk out/SHA256SUMS.txt --clobber
