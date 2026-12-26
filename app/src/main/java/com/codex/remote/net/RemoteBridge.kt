@@ -207,10 +207,10 @@ class RemoteBridge(
 
     fun stop() {
         scope.launch {
-            runn        running = false
-        connecting = false
-        reconnectJob?.cancel()
-        val old = ws
+            running = false
+            connecting = false
+            reconnectJob?.cancel()
+            val old = ws
             ws = null
             currentSocketOpen = false
             try { old?.close(1000, "stop") } catch (_: Exception) {}
@@ -514,7 +514,7 @@ class RemoteBridge(
                 if (req.action == "getSession") return
                 req.timeoutJob.cancel()
                 pending.remove(cid)
-                req.deferred.complete(msg["result"] ?: JsonObject(emptyMap()))
+                req.deferred.complete((msg["result"] as? JsonObject) ?: JsonObject(emptyMap()))
             }
             "agent.error", "server.error" -> {
                 val cid = msg.strOrNull("commandId")

@@ -147,7 +147,7 @@ object E2ECrypto {
         val (x2, y2) = p2
         if (x1 == x2) {
             if ((y1 + y2).mod(p) == BigInteger.ZERO) return null
-            val slope = ((BigInteger.valueOf(3) * x1 * x1 + a).multiply((y1 * 2).modInverse(p))).mod(p)
+            val slope = ((BigInteger.valueOf(3) * x1 * x1 + a).multiply(y1.shiftLeft(1).modInverse(p))).mod(p)
             val x3 = (slope * slope - x1 - x2).mod(p)
             val y3 = (slope * (x1 - x3) - y1).mod(p)
             return x3 to y3
