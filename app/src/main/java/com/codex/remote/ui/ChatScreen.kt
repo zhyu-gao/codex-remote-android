@@ -1,0 +1,824 @@
+package com.codex.remote.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.codex.remote.net.DeviceInfo
+import com.codex.remote.net.RemoteBridge
+import com.codex.remote.protocol.*
+import com.codex.remote.ui.components.ImageViewerDialog
+import com.codex.remote.ui.components.MarkdownText
+import com.codex.remote.ui.components.PromptDialog
+import com.codex.remote.ui.components.RemoteBase64Image
+import com.codex.remote.ui.components.SwitchAccountDialog
+import com.codex.remote.ui.theme.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+
+data class ChatMsgUi(
+    val id: String,
+    val role: String,
+    val isUser: Boolean,
+    val author: String,
+    val content: String,
+    val imageIds: List<String>,
+    val imageUrls: List<String>,
+)
+
+private fun formatPromptNotice(w: String?): String = w ?: ""
+
+class ChatController(
+    private val bridge: RemoteBridge,
+    val deviceId: String,
+    val sessionId: String,
+    initialTitle: String,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val buffer = SessionBuffer()
+    private val reqMetas = HashMap<String, RequestMeta>()
+    private val answeredPrompts = HashSet<String>()
+    private val autoShownPrompts = HashSet<String>()
+    private var pollJob: Job? = null
+    private var closed = false
+    private var initialLoaded = false
+    private var polling = false
+    private var lastSyncAt = 0L
+
+    var sessionTitle by mutableStateOf(initialTitle.ifEmpty { "会话" })
+    var online by mutableStateOf(false)
+    var loadingInitial by mutableStateOf(true)
+    var loadingOlder by mutableStateOf(false)
+    var nextCursor by mutableStateOf<String?>(null)
+    val messages = mutableStateListOf<ChatMsgUi>()
+    private val imageCache = mutableStateMapOf<String, String>()
+    var streamText by mutableStateOf("")
+    var inputText by mutableStateOf("")
+    var sending by mutableStateOf(false)
+    var sendStatus by mutableStateOf("")
+    var isRunning by mutableStateOf(false)
+    var models by mutableStateOf<List<JsonObject>>(emptyList())
+    var selectedModelId by mutableStateOf("")
+    var efforts by mutableStateOf<List<String>>(emptyList())
+    var selectedEffort by mutableStateOf("")
+    var access by mutableStateOf("full")
+    var promptNotice by mutableStateOf("")
+    var prompts by mutableStateOf<List<JsonObject>>(emptyList())
+    var currentTurnId by mutableStateOf("")
+    var promptModalPrompt by mutableStateOf<JsonObject?>(null)
+    var showUnlockDialog by mutableStateOf<String?>(null)
+    var scrollTick by mutableIntStateOf(0)
+
+    var accountLabel by mutableStateOf("自动选择")
+    var accountNote by mutableStateOf("仅本会话生效")
+    var accountDriver by mutableStateOf("codex")
+    var switchModalVisible by mutableStateOf(false)
+    var accountBarVisible by mutableStateOf(false)
+    private var accountSeq = 0
+
+    fun threadUuid(): String? = threadUuidFromSessionId(sessionId)
+    private fun instanceId(): String = bridge.getDevice(deviceId)?.instanceId ?: "__default__"
+
+    fun start() {
+        bridge.start()
+        scope.launch {
+            bridge.devices.collect { list ->
+                online = list.firstOrNull { it.id == deviceId }?.online == true
+                updateAccountBarVisibility()
+                if (bridge.connected.value && !initialLoaded) loadInitial()
+            }
+        }
+        scope.launch {
+            bridge.connected.collect { isConn ->
+                if (isConn && !initialLoaded) loadInitial()
+            }
+        }
+        scope.launch {
+            bridge.events.collect { msg -> onBridgeMessage(msg) }
+        }
+        pollJob = scope.launch {
+            delay(1500)
+            while (!closed) {
+                pollControls()
+                val delayMs = if (isRunning || prompts.isNotEmpty()) 3500L else 10000L
+                delay(delayMs)
+            }
+        }
+        updateAccountBarVisibility()
+        if (bridge.connected.value) {
+            loadInitial()
+            refreshAccountBar()
+        }
+    }
+
+    fun dispose() {
+        closed = true
+        pollJob?.cancel()
+        scope.cancel()
+    }
+
+    private fun onBridgeMessage(msg: JsonObject) {
+        if (closed) return
+        when (msg.str("type")) {
+            "local.appShow" -> {
+                if (buffer.detail == null) loadInitial() else syncLatest()
+                scope.launch { pollControls() }
+                refreshAccountBar()
+            }
+            "agent.stream" -> {
+                if (msg.strOrNull("deviceId") == deviceId && msg.strOrNull("sessionId") == sessionId) {
+                    streamText = msg.str("text").ifEmpty { msg.str("activity") }
+                    if (streamText.isNotEmpty()) scrollTick++
+                }
+            }
+            "server.session" -> {
+                val s = msg.obj("session")
+                if (msg.strOrNull("commandId").isNullOrEmpty() && s != null && s.strOrNull("sessionId") == sessionId) {
+                    applySessionPayload(s, "", RequestMeta())
+                }
+            }
+        }
+    }
+
+    fun loadInitial() {
+        buffer.reset()
+        loadingInitial = true
+        val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "getSession", timeoutMs = 25_000)
+        buffer.startLive(call.id)
+        reqMetas[call.id] = RequestMeta()
+        scope.launch {
+            try {
+                val res = call.await()
+                if (closed) return@launch
+                loadingInitial = false
+                initialLoaded = true
+                res.obj("session")?.let { acceptInitial(it) }
+            } catch (e: Exception) {
+                if (closed) return@launch
+                reqMetas.remove(call.id)
+                buffer.cancelLive()
+                loadingInitial = false
+                sendStatus = e.message ?: "加载失败"
+            }
+        }
+    }
+
+    private fun acceptInitial(session: JsonObject) {
+        buffer.reset()
+        val res = buffer.receivePage(buildJsonObject { put("session", session) }, null)
+        if (!res.ignored) renderBuffer(initial = true)
+        val title = session.strOrNull("sessionTitle")
+        if (!title.isNullOrEmpty()) sessionTitle = title
+        if (session.bool("running") != null) isRunning = session.bool("running") == true
+        loadMessageImages(session.arr("messages"))
+    }
+
+    fun syncLatest() {
+        if (!bridge.connected.value || !buffer.canStartLive()) return
+        val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "getSession", timeoutMs = 25_000)
+        buffer.startLive(call.id)
+        reqMetas[call.id] = RequestMeta()
+        lastSyncAt = System.currentTimeMillis()
+        scope.launch {
+            try {
+                val res = call.await()
+                if (closed) return@launch
+                val cid = res.strOrNull("commandId") ?: call.id
+                val meta = reqMetas.remove(cid) ?: reqMetas.remove(call.id) ?: RequestMeta()
+                res.obj("session")?.let { applySessionPayload(it, cid, meta) }
+            } catch (e: Exception) {
+                reqMetas.remove(call.id)
+                buffer.cancelLive()
+            }
+        }
+    }
+
+    fun onLoadOlder() {
+        val cursor = buffer.nextCursor ?: return
+        if (loadingOlder || !bridge.connected.value) return
+        loadingOlder = true
+        val fields = buildJsonObject { put("cursor", cursor) }
+        val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "getSession", fields = fields, timeoutMs = 25_000)
+        buffer.startHistory(call.id, cursor)
+        val meta = RequestMeta(cursor = cursor, bridge = false)
+        reqMetas[call.id] = meta
+        scope.launch {
+            try {
+                val res = call.await()
+                if (closed) return@launch
+                val cid = res.strOrNull("commandId") ?: call.id
+                reqMetas.remove(cid)
+                reqMetas.remove(call.id)
+                res.obj("session")?.let { applySessionPayload(it, cid, meta) }
+            } catch (e: Exception) {
+                reqMetas.remove(call.id)
+                buffer.cancelHistory()
+                loadingOlder = false
+                sendStatus = "加载更早消息失败：" + (e.message ?: "")
+            }
+        }
+    }
+
+    private fun fetchBridgePage(cursor: String) {
+        if (!bridge.connected.value || cursor.isEmpty()) return
+        val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "getSession", fields = buildJsonObject { put("cursor", cursor) }, timeoutMs = 25_000)
+        buffer.startHistory(call.id, null)
+        val meta = RequestMeta(cursor = null, bridge = true)
+        reqMetas[call.id] = meta
+        scope.launch {
+            try {
+                val res = call.await()
+                if (closed) return@launch
+                val cid = res.strOrNull("commandId") ?: call.id
+                reqMetas.remove(cid); reqMetas.remove(call.id)
+                res.obj("session")?.let { applySessionPayload(it, cid, meta) }
+            } catch (e: Exception) {
+                reqMetas.remove(call.id)
+                buffer.cancelHistory()
+            }
+        }
+    }
+
+    private fun applySessionPayload(session: JsonObject, commandId: String, meta: RequestMeta?) {
+        if (closed || session.strOrNull("sessionId") != sessionId) return
+        val msg = buildJsonObject {
+            put("session", session)
+            if (commandId.isNotEmpty()) put("commandId", commandId)
+        }
+        val res = buffer.receivePage(msg, meta)
+        if (res.ignored) return
+        if (res.needNextCursor != null) {
+            renderBuffer(false)
+            fetchBridgePage(res.needNextCursor)
+            return
+        }
+        renderBuffer(false)
+        if (res.needSyncLatest) syncLatest()
+    }
+
+    private fun renderBuffer(initial: Boolean) {
+        val raw = buffer.detail?.arr("messages") ?: emptyList()
+        val prevCount = messages.size
+        val prevUrls = HashMap<String, List<String>>()
+        for (m in messages) if (m.imageUrls.isNotEmpty()) prevUrls[m.id] = m.imageUrls
+        val nextList = ArrayList<ChatMsgUi>()
+        raw.forEachIndexed { i, el ->
+            val m = el as? JsonObject ?: return@forEachIndexed
+            val isUser = m.str("role") == "user"
+            val id = m.strOrNull("id") ?: i.toString()
+            val imageIds = (m.arr("images") ?: JsonArray(emptyList())).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            val cachedUrls = imageIds.mapNotNull { imageCache[it] }.filter { it.isNotEmpty() }
+            val urls = prevUrls[id] ?: cachedUrls
+            nextList.add(
+                ChatMsgUi(
+                    id = id,
+                    role = m.str("role"),
+                    isUser = isUser,
+                    author = if (isUser) "你" else if (m.str("role") == "assistant") "Codex" else "系统",
+                    content = m.str("content"),
+                    imageIds = imageIds,
+                    imageUrls = urls,
+                )
+            )
+        }
+        messages.clear()
+        messages.addAll(nextList)
+        nextCursor = buffer.nextCursor
+        loadingOlder = false
+        loadMessageImages(raw)
+        if (initial || prevCount != messages.size) scrollTick++
+    }
+
+    private fun loadMessageImages(rawMessages: List<kotlinx.serialization.json.JsonElement>?) {
+        for (mEl in rawMessages ?: emptyList()) {
+            val m = mEl as? JsonObject ?: continue
+            for (imgEl in m.arr("images") ?: emptyList()) {
+                val imageId = (imgEl as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: continue
+                if (imageCache.containsKey(imageId)) continue
+                imageCache[imageId] = ""
+                scope.launch {
+                    try {
+                        val res = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "getImage", fields = buildJsonObject { put("imageId", imageId) }, timeoutMs = 30_000).await()
+                        val url = res.str("url")
+                        if (url.isNotEmpty()) {
+                            imageCache[imageId] = url
+                            refreshImageUrlsInList()
+                        }
+                    } catch (_: Exception) {
+                        imageCache.remove(imageId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshImageUrlsInList() {
+        val copy = messages.toList()
+        val rebuilt = copy.map { m ->
+            val urls = m.imageIds.mapNotNull { imageCache[it] }.filter { it.isNotEmpty() }
+            if (urls.isNotEmpty()) m.copy(imageUrls = urls) else m
+        }
+        messages.clear()
+        messages.addAll(rebuilt)
+    }
+
+    private fun refreshRunFromSession(s: JsonObject?) {
+        val r = s?.bool("running")
+        if (r != null) isRunning = r
+    }
+
+    suspend fun pollControls() {
+        if (polling || closed || !bridge.connected.value) return
+        val dev = bridge.getDevice(deviceId)
+        if (dev != null && !dev.online) return
+        polling = true
+        try {
+            val result = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "getControls", timeoutMs = 20_000).await()
+            if (closed) return
+            val ms = (result.arr("models") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+            val modelId = if (selectedModelId.isNotEmpty() && ms.any { (it.strOrNull("id") ?: it.str("name")) == selectedModelId }) selectedModelId else {
+                val cur = result.strOrNull("currentModel") ?: ms.firstOrNull { it.bool("isDefault") == true }?.strOrNull("id") ?: ms.firstOrNull()?.let { it.strOrNull("id") ?: it.str("name") } ?: ""
+                cur
+            }
+            selectedModelId = modelId
+            val selObj = ms.firstOrNull { (it.strOrNull("id") ?: it.str("name")) == modelId }
+            val effs = (selObj?.arr("efforts") ?: JsonArray(emptyList())).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            efforts = effs
+            selectedEffort = when {
+                selectedEffort.isNotEmpty() && effs.contains(selectedEffort) -> selectedEffort
+                effs.contains(result.str("currentEffort")) -> result.str("currentEffort")
+                selObj != null && effs.contains(selObj.str("defaultEffort")) -> selObj.str("defaultEffort")
+                effs.isNotEmpty() -> effs[0]
+                else -> ""
+            }
+            val rawPrompts = (result.arr("prompts") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+            val filtered = rawPrompts.filter { !answeredPrompts.contains(it.str("id")) }
+            val hadPrompts = prompts.isNotEmpty()
+            prompts = filtered
+            val firstId = filtered.firstOrNull()?.str("id")
+            if (firstId != null && !autoShownPrompts.contains(firstId) && promptModalPrompt == null) {
+                autoShownPrompts.add(firstId)
+                promptModalPrompt = filtered.first()
+            }
+            promptNotice = formatPromptNotice(result.str("warning"))
+            val wasRunning = isRunning
+            val nowRunning = result.bool("running") ?: (buffer.detail?.bool("running") == true)
+            isRunning = nowRunning
+            val nextTurnId = result.str("turnId")
+            if ((nowRunning || (wasRunning && !nowRunning)) && System.currentTimeMillis() - lastSyncAt > 3500) {
+                syncLatest()
+            }
+            if (currentTurnId.isNotEmpty() && nextTurnId.isNotEmpty() && currentTurnId != nextTurnId) {
+                syncLatest()
+            }
+            currentTurnId = nextTurnId
+            if (nowRunning || filtered.isNotEmpty()) scrollTick++
+        } catch (e: Exception) {
+            if (!closed) promptNotice = e.message ?: ""
+        } finally {
+            polling = false
+        }
+    }
+
+    fun onModelChange(id: String) {
+        selectedModelId = id
+        scope.launch { pollControls() }
+    }
+
+    fun onEffortChange(e: String) { selectedEffort = e }
+
+    fun onSend() {
+        val text = inputText.trim()
+        if (text.isEmpty() || sending) return
+        if (!bridge.connected.value) { sendStatus = "连接未就绪，请稍候"; return }
+        sending = true
+        sendStatus = "发送中…"
+        val fields = buildJsonObject {
+            put("text", text)
+            put("access", access)
+            if (selectedModelId.isNotEmpty()) put("model", selectedModelId)
+            if (selectedEffort.isNotEmpty()) put("effort", selectedEffort)
+        }
+        val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "sendMessage", fields = fields, timeoutMs = 25_000)
+        scope.launch {
+            try {
+                call.await()
+                if (closed) return@launch
+                sending = false
+                inputText = ""
+                sendStatus = "Codex 已接收"
+                delay(900)
+                syncLatest()
+                pollControls()
+            } catch (e: Exception) {
+                if (closed) return@launch
+                sendStatus = "未确认结果，正在核对电脑回执…"
+                verifyReceipt(call.id, 0, e.message ?: "发送失败")
+            }
+        }
+    }
+
+    private fun verifyReceipt(receiptId: String, attempt: Int, fallback: String) {
+        if (closed) return
+        scope.launch {
+            try {
+                val status = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "checkReceipt", fields = buildJsonObject { put("receiptId", receiptId) }, timeoutMs = 20_000).await()
+                when (status.strOrNull("state")) {
+                    "accepted" -> {
+                        sending = false
+                        inputText = ""
+                        sendStatus = "已确认电脑接收"
+                        delay(700)
+                        syncLatest()
+                    }
+                    "working" -> {
+                        if (attempt < 4) { delay(2500); verifyReceipt(receiptId, attempt + 1, fallback) }
+                        else askUnlockSend("未找到明确回执，请先核对会话最新记录，确认未发送成功后再重试（避免重复执行）。")
+                    }
+                    else -> askUnlockSend("未找到明确回执，请核对会话记录后决定是否重发。")
+                }
+            } catch (e: Exception) {
+                if (attempt < 2) { delay(2500); verifyReceipt(receiptId, attempt + 1, fallback) }
+                else askUnlockSend(fallback.ifEmpty { "发送结果未知，请先查看会话记录核对是否已发送。" })
+            }
+        }
+    }
+
+    private fun askUnlockSend(content: String) {
+        sending = false
+        sendStatus = "待核对"
+        showUnlockDialog = content
+    }
+
+    fun onStopRun() {
+        val tid = currentTurnId
+        if (tid.isEmpty()) return
+        scope.launch {
+            try {
+                bridge.rawCommand(deviceId, instanceId(), sessionId, action = "stopRun", fields = buildJsonObject { put("turnId", tid) }, timeoutMs = 25_000).await()
+                sendStatus = "已请求停止"
+                delay(1500)
+                pollControls()
+            } catch (e: Exception) {
+                sendStatus = e.message ?: "停止失败"
+            }
+        }
+    }
+
+    fun onPromptReplied(promptId: String) {
+        answeredPrompts.add(promptId)
+        promptModalPrompt = null
+        prompts = prompts.filter { it.str("id") != promptId }
+        sendStatus = "审批已提交"
+        scope.launch { delay(1200); pollControls() }
+    }
+
+    private fun updateAccountBarVisibility() {
+        val vis = threadUuid() != null
+        if (vis != accountBarVisible) {
+            accountBarVisible = vis
+            if (vis) refreshAccountBar()
+        }
+    }
+
+    fun refreshAccountBar() {
+        val tid = threadUuid() ?: return
+        val dev = bridge.getDevice(deviceId)
+        if (dev == null || !dev.online) { accountNote = "电脑离线"; return }
+        if (!dev.accountBridge) { accountNote = "需升级 Cockpit"; return }
+        val seq = ++accountSeq
+        scope.launch {
+            try {
+                val res = bridge.accountBridge(
+                    deviceId, "overview",
+                    params = buildJsonObject { put("onlyAccounts", true); put("threadId", tid); put("driver", accountDriver); put("page", 0) },
+                    timeoutMs = 30_000,
+                )
+                if (seq != accountSeq || closed) return@launch
+                val acc = res.obj("accounts")
+                val sel = acc?.obj("accountChoice")?.obj("selected")
+                val reason = acc?.str("unavailableReason") ?: ""
+                accountLabel = sel?.str("name")?.ifEmpty { "已选账号" } ?: "自动选择"
+                accountNote = when {
+                    acc?.bool("available") == false && (reason == "binding_changed" || reason == "service_unavailable") -> "未走本地号池"
+                    acc?.bool("available") == false -> "状态未刷新"
+                    else -> "仅本会话生效"
+                }
+            } catch (e: Exception) {
+                if (seq == accountSeq && !closed) accountNote = "点击重试"
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatScreen(
+    bridge: RemoteBridge,
+    deviceId: String,
+    sessionId: String,
+    title: String,
+    onBack: () -> Unit,
+    onOpenUsage: (threadUuid: String) -> Unit,
+) {
+    val controller = remember(deviceId, sessionId) { ChatController(bridge, deviceId, sessionId, title) }
+    DisposableEffect(deviceId, sessionId) {
+        controller.start()
+        onDispose { controller.dispose() }
+    }
+
+    val listState = rememberLazyListState()
+    val clipboard = LocalClipboardManager.current
+
+    LaunchedEffect(controller.scrollTick) {
+        val count = controller.messages.size
+        if (count > 0) {
+            try { listState.animateScrollToItem(count) } catch (_: Exception) {}
+        }
+    }
+
+    var viewerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var viewerIndex by remember { mutableIntStateOf(0) }
+    var confirmFullAccess by remember { mutableStateOf(false) }
+    var modelMenuOpen by remember { mutableStateOf(false) }
+    var effortMenuOpen by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(controller.sessionTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (controller.online) "在线 · 仅本会话后续请求生效" else "电脑离线或连接中…", fontSize = 11.sp, color = if (controller.online) SuccessGreen else TextMuted)
+                    }
+                },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
+                actions = {
+                    if (controller.threadUuid() != null) {
+                        TextButton(onClick = { onOpenUsage(controller.threadUuid()!!) }) { Text("用量", color = PrimaryBlue, fontSize = 13.sp) }
+                    }
+                    IconButton(onClick = { controller.loadInitial() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
+            )
+        },
+        bottomBar = {
+            Surface(color = CardWhite, shadowElevation = 8.dp) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    if (controller.sendStatus.isNotEmpty()) {
+                        Text(controller.sendStatus, fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (controller.promptNotice.isNotEmpty() && controller.prompts.isEmpty()) {
+                        Text(controller.promptNotice, fontSize = 11.sp, color = WarnAmber, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (controller.prompts.isNotEmpty()) {
+                        Button(
+                            onClick = { controller.promptModalPrompt = controller.prompts.first() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFEF3C7), contentColor = Color(0xFFB45309)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        ) { Text("查看待处理审批（${controller.prompts.size}）", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                    }
+
+                    // Account switch bar + tools
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                        if (controller.accountBarVisible) {
+                            Surface(
+                                shape = RoundedCornerShape(99.dp), color = Color(0xFFEFF6FF),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                                modifier = Modifier.weight(1f, fill = false).clickable {
+                                    if (controller.accountNote == "点击重试" || controller.accountNote == "未走本地号池") controller.refreshAccountBar()
+                                    controller.switchModalVisible = true
+                                },
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
+                                    Text("切换账号", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(controller.accountLabel, fontSize = 12.5.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+                                    Text(" ▾", fontSize = 11.sp, color = TextMuted)
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(controller.accountNote, fontSize = 10.5.sp, color = TextMuted, maxLines = 1, modifier = Modifier.weight(1f, fill = false), overflow = TextOverflow.Ellipsis)
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+
+                    // Controls row
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Box {
+                            val modelLabel = controller.models.firstOrNull { (it.strOrNull("id") ?: it.str("name")) == controller.selectedModelId }
+                                ?.let { it.str("name").ifEmpty { it.str("id") } } ?: "模型"
+                            TextButton(onClick = { modelMenuOpen = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp), enabled = !controller.isRunning) {
+                                Text(modelLabel, fontSize = 12.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 110.dp))
+                            }
+                            DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { modelMenuOpen = false }) {
+                                for (m in controller.models) {
+                                    val mid = m.strOrNull("id") ?: m.str("name")
+                                    val label = m.str("name").ifEmpty { mid }
+                                    DropdownMenuItem(
+                                        text = { Text(label, fontSize = 13.sp) },
+                                        onClick = { modelMenuOpen = false; controller.onModelChange(mid) },
+                                    )
+                                }
+                            }
+                        }
+                        if (controller.efforts.isNotEmpty()) {
+                            Box {
+                                TextButton(onClick = { effortMenuOpen = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                                    Text(effortLabel(controller.selectedEffort), fontSize = 12.sp, color = TextMuted)
+                                }
+                                DropdownMenu(expanded = effortMenuOpen, onDismissRequest = { effortMenuOpen = false }) {
+                                    for (e in controller.efforts) {
+                                        DropdownMenuItem(text = { Text(effortLabel(e), fontSize = 13.sp) }, onClick = { effortMenuOpen = false; controller.onEffortChange(e) })
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(onClick = {
+                            if (controller.access == "full") controller.access = "ask" else confirmFullAccess = true
+                        }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                            Text(if (controller.access == "full") "完全访问" else "需确认", fontSize = 12.sp, color = if (controller.access == "full") WarnAmber else TextMuted)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (controller.isRunning) {
+                            TextButton(onClick = { controller.onStopRun() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                Text("■ 停止", fontSize = 12.5.sp, color = DangerRed, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+
+                    // Input row
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = controller.inputText,
+                            onValueChange = { controller.inputText = it },
+                            placeholder = { Text("继续对话", fontSize = 14.sp) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 160.dp),
+                            shape = RoundedCornerShape(22.dp),
+                            maxLines = 5,
+                        )
+                        Button(
+                            onClick = { controller.onSend() },
+                            enabled = controller.inputText.trim().isNotEmpty() && !controller.sending,
+                            shape = RoundedCornerShape(24.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.size(48.dp),
+                        ) { Icon(Icons.Filled.Send, contentDescription = "发送", modifier = Modifier.size(20.dp)) }
+                    }
+                }
+            }
+        },
+        containerColor = BgLight,
+    ) { inner ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().padding(inner),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (controller.nextCursor != null) {
+                item(key = "load-older") {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        OutlinedButton(onClick = { controller.onLoadOlder() }, enabled = !controller.loadingOlder) {
+                            Text(if (controller.loadingOlder) "加载中…" else "加载更早消息", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            if (controller.loadingInitial && controller.messages.isEmpty()) {
+                item(key = "loading-init") {
+                    Row(modifier = Modifier.fillMaxWidth().padding(24.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("正在加载会话…", color = TextMuted, fontSize = 13.sp)
+                    }
+                }
+            }
+
+            items(count = controller.messages.size, key = { controller.messages[it].id }) { idx ->
+                val m = controller.messages[idx]
+                if (m.isUser) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Surface(
+                            color = BubbleUser, shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(0.88f),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                MarkdownText(m.content, isUser = true)
+                                MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = CardWhite, shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, BorderLight),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(m.author, fontSize = 11.5.sp, color = TextMuted, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { clipboard.setText(AnnotatedString(m.content)) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) {
+                                    Text("复制", fontSize = 11.sp, color = TextMuted)
+                                }
+                            }
+                            MarkdownText(m.content, isUser = false)
+                            MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
+                        }
+                    }
+                }
+            }
+
+            if (controller.streamText.isNotEmpty()) {
+                item(key = "stream-live") {
+                    Surface(color = CardWhite, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                            Spacer(Modifier.height(8.dp))
+                            MarkdownText(controller.streamText)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (viewerUrls.isNotEmpty()) {
+        ImageViewerDialog(viewerUrls, viewerIndex) { viewerUrls = emptyList() }
+    }
+
+    val tid = controller.threadUuid()
+    if (controller.switchModalVisible && tid != null) {
+        SwitchAccountDialog(
+            bridge = bridge, deviceId = deviceId, threadId = tid,
+            sessionTitle = controller.sessionTitle, initialDriver = controller.accountDriver,
+            onDismiss = { controller.switchModalVisible = false },
+            onSwitched = { label ->
+                controller.accountLabel = label
+                controller.accountNote = "仅本会话生效"
+            },
+        )
+    }
+
+    controller.promptModalPrompt?.let { p ->
+        PromptDialog(
+            prompt = p, bridge = bridge, deviceId = deviceId, instanceId = bridge.getDevice(deviceId)?.instanceId ?: "__default__",
+            sessionId = sessionId, currentTurnId = controller.currentTurnId.ifEmpty { null }, isRunning = controller.isRunning,
+            onReplied = { controller.onPromptReplied(it) },
+            onDismissLocal = { controller.promptModalPrompt = null },
+        )
+    }
+
+    if (confirmFullAccess) {
+        AlertDialog(
+            onDismissRequest = { confirmFullAccess = false },
+            title = { Text("切换为完全访问？") },
+            text = { Text("完全访问可访问电脑文件和网络，操作可能无需确认。确定切换当前会话权限为完全访问吗？") },
+            confirmButton = { TextButton(onClick = { confirmFullAccess = false; controller.access = "full" }) { Text("确定", color = WarnAmber) } },
+            dismissButton = { TextButton(onClick = { confirmFullAccess = false }) { Text("取消") } },
+        )
+    }
+
+    controller.showUnlockDialog?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { controller.showUnlockDialog = null },
+            title = { Text("请核对发送结果") },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { controller.showUnlockDialog = null }) { Text("知道了") } },
+        )
+    }
+}
+
+@Composable
+private fun MessageImages(urls: List<String>, onOpen: (List<String>, Int) -> Unit) {
+    val valid = urls.filter { it.isNotEmpty() }
+    if (valid.isEmpty()) return
+    Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        valid.forEachIndexed { i, u ->
+            RemoteBase64Image(url = u, onClick = { onOpen(valid, i) })
+        }
+    }
+}

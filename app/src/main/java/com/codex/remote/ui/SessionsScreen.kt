@@ -1,0 +1,119 @@
+package com.codex.remote.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.codex.remote.net.RemoteBridge
+import com.codex.remote.protocol.arr
+import com.codex.remote.protocol.bool
+import com.codex.remote.protocol.long
+import com.codex.remote.protocol.str
+import com.codex.remote.protocol.threadUuidFromSessionId
+import com.codex.remote.ui.components.SwitchAccountDialog
+import com.codex.remote.ui.theme.*
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SessionsScreen(
+    bridge: RemoteBridge,
+    deviceId: String,
+    projectId: String,
+    projectName: String,
+    onBack: () -> Unit,
+    onOpenSession: (sessionId: String, title: String) -> Unit,
+) {
+    val devices by bridge.devices.collectAsStateWithLifecycle()
+    val dev = devices.firstOrNull { it.id == deviceId }
+    var keyword by remember { mutableStateOf("") }
+    var switchTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val proj = dev?.projects?.firstOrNull { (it as? kotlinx.serialization.json.JsonObject)?.str("id") == projectId }
+    val all = (proj?.arr("sessions") ?: emptyList()).filterIsInstance<kotlinx.serialization.json.JsonObject>()
+    val rows = all
+        .filter { keyword.isBlank() || it.str("title").contains(keyword.trim(), ignoreCase = true) }
+        .sortedByDescending { it.long("updatedAt") ?: 0L }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(proj?.str("name")?.ifEmpty { projectName } ?: projectName.ifEmpty { "项目会话" }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(dev?.name ?: "", fontSize = 11.sp, color = TextMuted)
+                    }
+                },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
+                actions = { IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
+            )
+        },
+        containerColor = BgLight,
+    ) { inner ->
+        Column(modifier = Modifier.fillMaxSize().padding(inner)) {
+            OutlinedTextField(
+                value = keyword, onValueChange = { keyword = it },
+                placeholder = { Text("搜索会话标题…", fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(12.dp),
+            )
+            if (rows.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
+                    Text(if (keyword.isBlank()) "当前暂无会话（或正在同步…）" else "没有匹配的会话", color = TextMuted, fontSize = 14.sp)
+                }
+            }
+            LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(count = rows.size, key = { rows[it].str("id") }) { idx ->
+                    val s = rows[idx]
+                    val sid = s.str("id")
+                    val title = s.str("title").ifEmpty { "未命名会话" }
+                    val tid = threadUuidFromSessionId(sid)
+                    Surface(shape = RoundedCornerShape(12.dp), color = CardWhite, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { onOpenSession(sid, title) }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(title, fontSize = 14.5.sp, color = TextMain, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.height(4.dp))
+                                Row {
+                                    Text(fmtDateTime(s.long("updatedAt")), fontSize = 11.sp, color = TextMuted)
+                                    if (s.bool("running") == true) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("进行中", fontSize = 11.sp, color = SuccessGreen)
+                                    }
+                                }
+                            }
+                            if (tid != null && (dev?.accountBridge != false)) {
+                                TextButton(onClick = { switchTarget = tid to title }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                    Text("切号", fontSize = 12.5.sp, color = PrimaryBlue)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val st = switchTarget
+    if (st != null) {
+        SwitchAccountDialog(
+            bridge = bridge, deviceId = deviceId, threadId = st.first, sessionTitle = st.second,
+            onDismiss = { switchTarget = null },
+        )
+    }
+}
