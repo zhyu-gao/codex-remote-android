@@ -1,10 +1,13 @@
 package com.codex.remote.ui
 
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,10 +20,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codex.remote.net.AuthRepo
 import com.codex.remote.net.DeviceInfo
@@ -35,7 +43,6 @@ import com.codex.remote.ui.components.SwitchAccountDialog
 import com.codex.remote.ui.theme.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,18 +54,51 @@ fun DevicesScreen(
     onOpenUsage: (deviceId: String, threadId: String, title: String) -> Unit,
     onLogout: () -> Unit,
     onCheckUpdate: () -> Unit = {},
+    onEnableNotifications: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val devices by bridge.devices.collectAsStateWithLifecycle()
     val connected by bridge.connected.collectAsStateWithLifecycle()
+    val prefs = remember { context.getSharedPreferences("codex_remote_prefs", Context.MODE_PRIVATE) }
     var username by remember { mutableStateOf("") }
     var confirmLogout by remember { mutableStateOf(false) }
     var quickSwitch by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var selectedId by remember { mutableStateOf(prefs.getString("selected_device_id", "").orEmpty()) }
+    var notifEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    val selected = devices.firstOrNull { it.id == selectedId }
+        ?: devices.firstOrNull { it.online }
+        ?: devices.firstOrNull()
+
+    LaunchedEffect(selected?.id) {
+        val id = selected?.id ?: return@LaunchedEffect
+        if (id != selectedId) {
+            selectedId = id
+            prefs.edit().putString("selected_device_id", id).apply()
+        }
+    }
 
     LaunchedEffect(Unit) {
         bridge.start()
         bridge.refresh()
         username = auth.me()?.strOrNull("username") ?: ""
+    }
+
+    fun selectDevice(id: String) {
+        selectedId = id
+        prefs.edit().putString("selected_device_id", id).apply()
     }
 
     Scaffold(
@@ -90,7 +130,13 @@ fun DevicesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
-            item {
+            if (!notifEnabled) {
+                item(key = "notif-banner") {
+                    NotificationBanner(onEnable = onEnableNotifications)
+                }
+            }
+
+            item(key = "channel-status") {
                 val label = if (connected) "通道已连接" else "正在连接远程控制通道…"
                 val color = if (connected) SuccessGreen else WarnAmber
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
@@ -100,24 +146,37 @@ fun DevicesScreen(
                     Spacer(Modifier.weight(1f))
                     if (devices.isEmpty()) {
                         Text("无已绑定电脑", fontSize = 12.sp, color = TextMuted)
+                    } else {
+                        Text("已绑定 ${devices.size} 台电脑", fontSize = 12.sp, color = TextMuted)
                     }
                 }
             }
 
-            items(count = devices.size, key = { idx -> devices[idx].id }) { idx ->
-                val d = devices[idx]
-                DeviceCard(
-                    device = d,
-                    onOpenProject = { pid, pname -> onOpenProject(d.id, pid, pname) },
-                    onOpenSession = { sid, title -> onOpenSession(d.id, sid, title) },
-                    onOpenUsage = { onOpenUsage(d.id, "", "服务用量") },
-                    onQuickSwitch = { threadId, title -> quickSwitch = Triple(d.id, threadId, title) },
-                )
-            }
-
-            if (devices.isEmpty() && connected) {
-                item {
-                    Surface(shape = RoundedCornerShape(14.dp), color = CardWhite, modifier = Modifier.fillMaxWidth()) {
+            val cur = selected
+            if (cur != null) {
+                item(key = "device-switcher") {
+                    DeviceSwitcherCard(
+                        devices = devices,
+                        selected = cur,
+                        onSelect = { selectDevice(it) },
+                        onOpenUsage = { onOpenUsage(cur.id, "", "服务用量") },
+                    )
+                }
+                item(key = "device-content-${cur.id}") {
+                    DeviceContentCard(
+                        device = cur,
+                        onOpenProject = { pid, pname -> onOpenProject(cur.id, pid, pname) },
+                        onOpenSession = { sid, title -> onOpenSession(cur.id, sid, title) },
+                        onQuickSwitch = { threadId, title -> quickSwitch = Triple(cur.id, threadId, title) },
+                    )
+                }
+            } else if (connected) {
+                item(key = "empty") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp), color = CardWhite,
+                        border = BorderStroke(1.dp, Color(0xFFE8EDF5)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(
                             "当前账号还没有绑定在线电脑。\n请在电脑端远程控制里确认已绑定到当前账号。",
                             fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(20.dp),
@@ -126,9 +185,8 @@ fun DevicesScreen(
                 }
             }
 
-            item {
-                val ctx = androidx.compose.ui.platform.LocalContext.current
-                val ver = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
+            item(key = "footer") {
+                val ver = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "" }
                 if (ver.isNotEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                         Text("Codex Remote v$ver", fontSize = 11.sp, color = TextMuted)
@@ -149,7 +207,7 @@ fun DevicesScreen(
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
             title = { Text("退出登录") },
-            text = { Text("退出后将断开远程连接并清除本机登录凭证，确定退出吗？") },
+            text = { Text("退出后将断开远程连接、停止后台任务监听并清除本机登录凭证，确定退出吗？") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmLogout = false
@@ -166,11 +224,140 @@ fun DevicesScreen(
 }
 
 @Composable
-private fun DeviceCard(
+private fun NotificationBanner(onEnable: () -> Unit) {
+    Surface(
+        color = Color(0xFFFFF7ED),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color(0xFFFED7AA)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("通知提醒未开启", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF9A3412))
+                Spacer(Modifier.height(2.dp))
+                Text("开启后，任务完成和需要审批时会弹窗提醒", fontSize = 11.5.sp, color = Color(0xFF7C2D12))
+            }
+            TextButton(onClick = onEnable) {
+                Text("去开启", fontSize = 12.5.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceSwitcherCard(
+    devices: List<DeviceInfo>,
+    selected: DeviceInfo,
+    onSelect: (String) -> Unit,
+    onOpenUsage: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp), color = CardWhite,
+        border = BorderStroke(1.dp, Color(0xFFE8EDF5)),
+        shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier.size(10.dp)
+                        .background(if (selected.online) SuccessGreen else Color(0xFF94A3B8), CircleShape),
+                )
+                Spacer(Modifier.width(9.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        selected.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (selected.online) "在线" else "离线",
+                            fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
+                            color = if (selected.online) SuccessGreen else TextMuted,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (selected.kind == "cockpit") Color(0xFFE0EDFF) else Color(0xFFF1F5F9),
+                        ) {
+                            Text(
+                                if (selected.kind == "cockpit") "Cockpit" else "Agent",
+                                fontSize = 10.5.sp,
+                                color = if (selected.kind == "cockpit") PrimaryBlue else TextMuted,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+                if (selected.online && selected.accountBridge) {
+                    Surface(
+                        shape = RoundedCornerShape(99.dp), color = Color(0xFFEFF6FF),
+                        border = BorderStroke(1.dp, Color(0xFFDBEAFE)),
+                        modifier = Modifier.clickable { onOpenUsage() },
+                    ) {
+                        Text(
+                            "用量", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+
+            if (devices.size > 1) {
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(thickness = 1.dp, color = BorderLight)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("切换电脑", fontSize = 11.5.sp, color = TextMuted, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (d in devices) {
+                            val sel = d.id == selected.id
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = if (sel) PrimaryBlue else Color(0xFFF1F5F9),
+                                border = if (sel) null else BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                modifier = Modifier.clickable { onSelect(d.id) },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Box(
+                                        Modifier.size(6.dp).background(
+                                            if (d.online) (if (sel) Color.White else SuccessGreen) else Color(0xFF94A3B8),
+                                            CircleShape,
+                                        ),
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        d.name, fontSize = 12.sp,
+                                        color = if (sel) Color.White else TextMain,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 130.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceContentCard(
     device: DeviceInfo,
     onOpenProject: (String, String) -> Unit,
     onOpenSession: (String, String) -> Unit,
-    onOpenUsage: () -> Unit,
     onQuickSwitch: (threadId: String, title: String) -> Unit,
 ) {
     var tab by remember(device.id) { mutableIntStateOf(0) }
@@ -194,37 +381,11 @@ private fun DeviceCard(
         shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier.size(9.dp).background(if (device.online) SuccessGreen else Color(0xFF94A3B8), CircleShape),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(device.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (device.kind == "cockpit") Color(0xFFE0EDFF) else Color(0xFFF1F5F9),
-                ) {
-                    Text(
-                        if (device.kind == "cockpit") "Cockpit" else "Agent",
-                        fontSize = 11.sp, color = if (device.kind == "cockpit") PrimaryBlue else TextMuted,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-                if (device.online && device.accountBridge) {
-                    Spacer(Modifier.width(6.dp))
-                    TextButton(onClick = onOpenUsage, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
-                        Text("用量", fontSize = 12.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-
             if (!device.online) {
-                Spacer(Modifier.height(8.dp))
-                Text("电脑离线，连接后可查看项目与会话", fontSize = 12.5.sp, color = TextMuted)
+                Text("电脑离线，连接后可查看项目与会话", fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 6.dp))
                 return@Column
             }
 
-            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth().background(Color(0xFFF1F5F9), RoundedCornerShape(12.dp)).padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -248,6 +409,8 @@ private fun DeviceCard(
                     }
                 }
             }
+
+            Spacer(Modifier.height(6.dp))
 
             if (tab == 0) {
                 if (device.recent.isEmpty()) {
@@ -322,5 +485,3 @@ private fun DeviceCard(
         }
     }
 }
-
-private fun JsonObject.strOrDefault(key: String, def: String) = if (strOrNull(key).isNullOrEmpty()) def else str(key)

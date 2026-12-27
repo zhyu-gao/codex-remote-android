@@ -1,12 +1,19 @@
 package com.codex.remote
 
+import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
@@ -15,9 +22,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.codex.remote.notify.AppVisibility
+import com.codex.remote.notify.MonitorService
+import com.codex.remote.notify.NotifRouter
+import com.codex.remote.notify.Notifier
 import com.codex.remote.ui.*
 import com.codex.remote.ui.components.UpdateDialog
 import com.codex.remote.ui.theme.CodexTheme
@@ -45,14 +57,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = true
+        Notifier.ensureChannels(this)
+        handleDeepLink(intent)
 
         val container = (application as App).container
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
+                    AppVisibility.foreground = true
                     if (container.auth.getToken().isNotEmpty()) container.bridge.onAppShow()
                 }
-                Lifecycle.Event.ON_STOP -> container.bridge.onAppHide()
+                Lifecycle.Event.ON_STOP -> {
+                    AppVisibility.foreground = false
+                    container.bridge.onAppHide()
+                }
                 else -> {}
             }
         }
@@ -65,6 +83,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLink(intent)
+    }
+
+    private fun handleDeepLink(intent: Intent?) {
+        val deviceId = intent?.getStringExtra("chat_device_id") ?: return
+        val sessionId = intent?.getStringExtra("chat_session_id") ?: return
+        val title = intent.getStringExtra("chat_title").orEmpty()
+        NotifRouter.route(deviceId, sessionId, title)
     }
 }
 
@@ -81,6 +112,12 @@ private fun AppNav(container: AppContainer) {
     var checking by remember { mutableStateOf(false) }
     var checkJob by remember { mutableStateOf<Job?>(null) }
     var lastRootBackAt by remember { mutableLongStateOf(0L) }
+
+    val deepLink by NotifRouter.target.collectAsState()
+    var notifPermissionAsked by remember { mutableStateOf(false) }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notifPermissionAsked = true
+    }
 
     fun triggerUpdateCheck(manual: Boolean) {
         if (checkJob?.isActive == true) return
@@ -142,6 +179,31 @@ private fun AppNav(container: AppContainer) {
     }
 
     val top = stack.lastOrNull() ?: Screen.Login
+
+    LaunchedEffect(top) {
+        if (top is Screen.Devices) {
+            MonitorService.start(context)
+            if (Build.VERSION.SDK_INT >= 33 && !notifPermissionAsked &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermissionAsked = true
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else if (top is Screen.Login) {
+            MonitorService.stop(context)
+        }
+    }
+
+    LaunchedEffect(deepLink, top) {
+        val t = deepLink
+        if (t != null && top !is Screen.Login) {
+            stack.clear()
+            stack.add(Screen.Devices)
+            stack.add(Screen.Chat(t.deviceId, t.sessionId, t.title))
+            NotifRouter.consume()
+        }
+    }
+
     when (top) {
         is Screen.Login -> LoginScreen(
             auth = container.auth, bridge = container.bridge,
@@ -153,10 +215,29 @@ private fun AppNav(container: AppContainer) {
             onOpenSession = { did, sid, t -> navigateTo(Screen.Chat(did, sid, t)) },
             onOpenUsage = { did, tid, t -> navigateTo(Screen.Usage(did, tid, t)) },
             onLogout = {
+                MonitorService.stop(context)
                 stack.clear()
                 stack.add(Screen.Login)
             },
             onCheckUpdate = { triggerUpdateCheck(manual = true) },
+            onEnableNotifications = {
+                val missingPermission = Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                val canAskAgain = !notifPermissionAsked || (context as? Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+                if (missingPermission && canAskAgain) {
+                    notifPermissionAsked = true
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    try {
+                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "请到系统设置中开启本应用通知", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
         )
         is Screen.Sessions -> SessionsScreen(
             bridge = container.bridge, deviceId = top.deviceId, projectId = top.projectId, projectName = top.projectName,

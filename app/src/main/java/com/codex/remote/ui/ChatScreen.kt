@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.codex.remote.net.DeviceInfo
 import com.codex.remote.net.RemoteBridge
+import com.codex.remote.notify.AppVisibility
+import com.codex.remote.notify.Notifier
 import com.codex.remote.protocol.*
 import com.codex.remote.ui.components.ImageViewerDialog
 import com.codex.remote.ui.components.MarkdownText
@@ -647,7 +649,13 @@ fun ChatScreen(
     val controller = remember(deviceId, sessionId) { ChatController(bridge, deviceId, sessionId, title, context.applicationContext) }
     DisposableEffect(deviceId, sessionId) {
         controller.start()
-        onDispose { controller.dispose() }
+        val key = AppVisibility.key(deviceId, sessionId)
+        AppVisibility.visibleChatKey = key
+        Notifier.clearSessionNotifications(context, deviceId, sessionId)
+        onDispose {
+            if (AppVisibility.visibleChatKey == key) AppVisibility.visibleChatKey = null
+            controller.dispose()
+        }
     }
 
     val listState = rememberLazyListState()

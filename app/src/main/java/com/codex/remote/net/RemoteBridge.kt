@@ -71,6 +71,7 @@ class RemoteBridge(
     private var frameJob: Job? = null
     private var running = false
     private var isForeground = true
+    private var monitorMode = false
     private var reconnectJob: Job? = null
     private val pending = HashMap<String, PendingReq>()
     private val clientHttp: OkHttpClient = auth.httpClient.newBuilder()
@@ -198,7 +199,7 @@ class RemoteBridge(
 
     private fun scheduleReconnect(delayMs: Long) {
         reconnectJob?.cancel()
-        if (!running || !isForeground || auth.getToken().isEmpty()) return
+        if (!running || (!isForeground && !monitorMode) || auth.getToken().isEmpty()) return
         reconnectJob = scope.launch {
             delay(delayMs)
             startOnScope()
@@ -236,7 +237,17 @@ class RemoteBridge(
     fun onAppHide() {
         scope.launch {
             isForeground = false
-            reconnectJob?.cancel()
+            if (!monitorMode) reconnectJob?.cancel()
+        }
+    }
+
+    /** Keeps the websocket alive while the background monitor service is running. */
+    fun setMonitorMode(enabled: Boolean) {
+        scope.launch {
+            monitorMode = enabled
+            if (enabled && auth.getToken().isNotEmpty() && (ws == null || !currentSocketOpen)) {
+                startOnScope()
+            }
         }
     }
 
