@@ -44,6 +44,7 @@ fun SessionsScreen(
     onOpenSession: (sessionId: String, title: String) -> Unit,
 ) {
     val devices by bridge.devices.collectAsStateWithLifecycle()
+    val pendingMap by bridge.pendingPrompts.collectAsStateWithLifecycle()
     val dev = devices.firstOrNull { it.id == deviceId }
     val scope = rememberCoroutineScope()
     var keyword by remember { mutableStateOf("") }
@@ -59,9 +60,11 @@ fun SessionsScreen(
     val rows = all
         .filter { keyword.isBlank() || it.str("title").contains(keyword.trim(), ignoreCase = true) }
         .sortedWith(
-            compareByDescending<kotlinx.serialization.json.JsonObject> { it.bool("running") == true }
+            compareByDescending<kotlinx.serialization.json.JsonObject> { pendingMap[RemoteBridge.promptKey(deviceId, it.str("id"))].orEmpty().size }
+                .thenByDescending { it.bool("running") == true }
                 .thenByDescending { it.long("updatedAt") ?: 0L }
         )
+    val pendingTotal = all.sumOf { pendingMap[RemoteBridge.promptKey(deviceId, it.str("id"))].orEmpty().size }
 
     Scaffold(
         topBar = {
@@ -107,6 +110,20 @@ fun SessionsScreen(
                     cursorColor = PrimaryBlue,
                 ),
             )
+            if (pendingTotal > 0) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFFFFBEB),
+                    border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        "有 $pendingTotal 项待审批 / 待回答，已置顶",
+                        fontSize = 12.sp, color = Color(0xFF92400E), fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
+            }
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = {
@@ -127,6 +144,7 @@ fun SessionsScreen(
                     val sid = s.str("id")
                     val title = s.str("title").ifEmpty { "未命名会话" }
                     val tid = threadUuidFromSessionId(sid)
+                    val pendingCount = pendingMap[RemoteBridge.promptKey(deviceId, sid)].orEmpty().size
                     Surface(shape = RoundedCornerShape(14.dp), color = CardWhite, border = BorderStroke(1.dp, Color(0xFFE8EDF5)), modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable { onOpenSession(sid, title) }.padding(12.dp),
@@ -137,7 +155,12 @@ fun SessionsScreen(
                                 Spacer(Modifier.height(4.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(fmtDateTime(s.long("updatedAt")), fontSize = 11.sp, color = TextMuted)
-                                    if (s.bool("running") == true) {
+                                    if (pendingCount > 0) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFFEF3C7)) {
+                                            Text("待审批 $pendingCount", fontSize = 10.sp, color = Color(0xFFB45309), fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                        }
+                                    } else if (s.bool("running") == true) {
                                         Spacer(Modifier.width(8.dp))
                                         Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFDCFCE7)) {
                                             Text("进行中", fontSize = 10.sp, color = Color(0xFF15803D), modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))

@@ -46,6 +46,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
+private data class PendingEntry(
+    val sessionId: String,
+    val title: String,
+    val count: Int,
+    val kind: String,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevicesScreen(
@@ -62,6 +69,8 @@ fun DevicesScreen(
     val scope = rememberCoroutineScope()
     val devices by bridge.devices.collectAsStateWithLifecycle()
     val connected by bridge.connected.collectAsStateWithLifecycle()
+    val reconnecting by bridge.reconnecting.collectAsStateWithLifecycle()
+    val pendingMap by bridge.pendingPrompts.collectAsStateWithLifecycle()
     val prefs = remember { context.getSharedPreferences("codex_remote_prefs", Context.MODE_PRIVATE) }
     var username by remember { mutableStateOf("") }
     var confirmLogout by remember { mutableStateOf(false) }
@@ -84,6 +93,44 @@ fun DevicesScreen(
     val selected = devices.firstOrNull { it.id == selectedId }
         ?: devices.firstOrNull { it.online }
         ?: devices.firstOrNull()
+
+    val pendingItems = remember(selected, pendingMap) {
+        val dev = selected
+        if (dev == null) emptyList<PendingEntry>()
+        else {
+            val titles = HashMap<String, String>()
+            for (s in dev.recent) {
+                val sid = s.str("id")
+                if (sid.isNotEmpty()) titles[sid] = s.str("title").ifEmpty { "未命名会话" }
+            }
+            for (p in dev.projects) {
+                for (sEl in p.arr("sessions") ?: emptyList()) {
+                    val s = sEl as? JsonObject ?: continue
+                    val sid = s.str("id")
+                    if (sid.isNotEmpty() && !titles.containsKey(sid)) {
+                        titles[sid] = s.str("title").ifEmpty { "未命名会话" }
+                    }
+                }
+            }
+            val prefix = dev.id + "|"
+            pendingMap.entries
+                .filter { it.key.startsWith(prefix) && it.value.isNotEmpty() }
+                .map { (key, ps) ->
+                    val sid = key.substringAfter(prefix)
+                    PendingEntry(sid, titles[sid] ?: "未命名会话", ps.size, ps.firstOrNull()?.str("kind").orEmpty())
+                }
+                .sortedByDescending { it.count }
+        }
+    }
+    val pendingByDevice = remember(pendingMap) {
+        val counts = HashMap<String, Int>()
+        for (e in pendingMap) {
+            if (e.value.isEmpty()) continue
+            val did = e.key.substringBefore("|")
+            counts[did] = (counts[did] ?: 0) + e.value.size
+        }
+        counts
+    }
 
     LaunchedEffect(selected?.id) {
         val id = selected?.id ?: return@LaunchedEffect
@@ -149,7 +196,11 @@ fun DevicesScreen(
             }
 
             item(key = "channel-status") {
-                val label = if (connected) "通道已连接" else "正在连接远程控制通道…"
+                val label = when {
+                    connected -> "通道已连接"
+                    reconnecting -> "连接中断，正在自动重连…"
+                    else -> "正在连接远程控制通道…"
+                }
                 val color = if (connected) SuccessGreen else WarnAmber
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
                     Box(modifier = Modifier.size(8.dp).background(color, CircleShape))
@@ -164,12 +215,25 @@ fun DevicesScreen(
                 }
             }
 
+            if (pendingItems.isNotEmpty()) {
+                val pendingDeviceId = cur?.id.orEmpty()
+                item(key = "pending-hub") {
+                    PendingHubCard(
+                        items = pendingItems,
+                        onOpen = { sid, title ->
+                            if (pendingDeviceId.isNotEmpty()) onOpenSession(pendingDeviceId, sid, title)
+                        },
+                    )
+                }
+            }
+
             val cur = selected
             if (cur != null) {
                 item(key = "device-switcher") {
                     DeviceSwitcherCard(
                         devices = devices,
                         selected = cur,
+                        pendingByDevice = pendingByDevice,
                         onSelect = { selectDevice(it) },
                         onOpenUsage = { onOpenUsage(cur.id, "", "服务用量") },
                     )
@@ -177,6 +241,7 @@ fun DevicesScreen(
                 item(key = "device-content-${cur.id}") {
                     DeviceContentCard(
                         device = cur,
+                        pendingMap = pendingMap,
                         onOpenProject = { pid, pname -> onOpenProject(cur.id, pid, pname) },
                         onOpenSession = { sid, title -> onOpenSession(cur.id, sid, title) },
                         onQuickSwitch = { threadId, title -> quickSwitch = Triple(cur.id, threadId, title) },
@@ -261,9 +326,60 @@ private fun NotificationBanner(onEnable: () -> Unit) {
 }
 
 @Composable
+private fun PendingHubCard(
+    items: List<PendingEntry>,
+    onOpen: (sessionId: String, title: String) -> Unit,
+) {
+    val total = items.sumOf { it.count }
+    val shown = items.take(6)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFFFFFBEB),
+        border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).background(Color(0xFFF59E0B), CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text("待你处理（$total）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF92400E))
+                Spacer(Modifier.weight(1f))
+                Text("点击直达", fontSize = 11.sp, color = Color(0xFFB45309))
+            }
+            Spacer(Modifier.height(4.dp))
+            shown.forEachIndexed { i, entry ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { onOpen(entry.sessionId, entry.title) }
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        entry.title, fontSize = 13.sp, color = TextMain,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(shape = RoundedCornerShape(99.dp), color = Color(0xFFFEF3C7)) {
+                        Text(
+                            "${if (entry.kind == "questions") "待回答" else "待审批"} ${entry.count}",
+                            fontSize = 10.5.sp, color = Color(0xFFB45309), fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (i < shown.lastIndex) HorizontalDivider(thickness = 0.5.dp, color = Color(0xFFFDE68A))
+            }
+            if (items.size > shown.size) {
+                Text("另有 ${items.size - shown.size} 个会话待处理", fontSize = 11.sp, color = Color(0xFFB45309), modifier = Modifier.padding(top = 6.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun DeviceSwitcherCard(
     devices: List<DeviceInfo>,
     selected: DeviceInfo,
+    pendingByDevice: Map<String, Int>,
     onSelect: (String) -> Unit,
     onOpenUsage: () -> Unit,
 ) {
@@ -356,6 +472,20 @@ private fun DeviceSwitcherCard(
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.widthIn(max = 130.dp),
                                     )
+                                    val badge = pendingByDevice[d.id] ?: 0
+                                    if (badge > 0) {
+                                        Spacer(Modifier.width(5.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(99.dp),
+                                            color = if (sel) Color(0xFFFDE68A) else Color(0xFFFEF3C7),
+                                        ) {
+                                            Text(
+                                                "$badge", fontSize = 10.sp, color = Color(0xFFB45309),
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -369,6 +499,7 @@ private fun DeviceSwitcherCard(
 @Composable
 private fun DeviceContentCard(
     device: DeviceInfo,
+    pendingMap: Map<String, List<JsonObject>>,
     onOpenProject: (String, String) -> Unit,
     onOpenSession: (String, String) -> Unit,
     onQuickSwitch: (threadId: String, title: String) -> Unit,
@@ -429,9 +560,10 @@ private fun DeviceContentCard(
                 if (device.recent.isEmpty()) {
                     Text("暂无最近会话（或正在同步…）", fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp))
                 }
-                val recentSorted = remember(device.recent) {
+                val recentSorted = remember(device.recent, pendingMap) {
                     device.recent.sortedWith(
-                        compareByDescending<JsonObject> { it.bool("running") == true }
+                        compareByDescending<JsonObject> { pendingMap[RemoteBridge.promptKey(device.id, it.str("id"))].orEmpty().size }
+                            .thenByDescending { it.bool("running") == true }
                             .thenByDescending { it.long("updatedAt") ?: 0L }
                     )
                 }
@@ -439,6 +571,7 @@ private fun DeviceContentCard(
                     val sid = s.str("id")
                     val title = s.str("title").ifEmpty { "未命名会话" }
                     val projName = sessionProjectNames[sid].orEmpty()
+                    val pendingCount = pendingMap[RemoteBridge.promptKey(device.id, sid)].orEmpty().size
                     val timeText = fmtDateTime(s.long("updatedAt"))
                     val subText = (if (projName.isNotBlank()) "$projName · " else "") + timeText
                     val tid = threadUuidFromSessionId(sid)
@@ -452,7 +585,12 @@ private fun DeviceContentCard(
                                 Spacer(Modifier.height(3.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(subText, fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                    if (s.bool("running") == true) {
+                                    if (pendingCount > 0) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFFEF3C7)) {
+                                            Text("待审批 $pendingCount", fontSize = 10.sp, color = Color(0xFFB45309), fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                        }
+                                    } else if (s.bool("running") == true) {
                                         Spacer(Modifier.width(6.dp))
                                         Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFDCFCE7)) {
                                             Text("进行中", fontSize = 10.sp, color = Color(0xFF15803D), modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
@@ -480,6 +618,9 @@ private fun DeviceContentCard(
                     val pname = p.str("name").ifEmpty { "未分组项目" }
                     val sessList = p.arr("sessions") ?: emptyList()
                     val runningCount = sessList.count { (it as? JsonObject)?.bool("running") == true }
+                    val projPending = sessList.sumOf { el ->
+                        (el as? JsonObject)?.let { pendingMap[RemoteBridge.promptKey(device.id, it.str("id"))].orEmpty().size } ?: 0
+                    }
                     Column {
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable { onOpenProject(pid, pname) }.padding(vertical = 10.dp, horizontal = 2.dp),
@@ -488,6 +629,12 @@ private fun DeviceContentCard(
                             Icon(Icons.Filled.Home, contentDescription = null, tint = PrimaryBlue, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(10.dp))
                             Text(pname, fontSize = 14.sp, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (projPending > 0) {
+                                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFFEF3C7)) {
+                                    Text("待审批 $projPending", fontSize = 10.sp, color = Color(0xFFB45309), fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
                             if (runningCount > 0) {
                                 Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFDCFCE7)) {
                                     Text("${runningCount} 进行中", fontSize = 10.sp, color = Color(0xFF15803D), modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))

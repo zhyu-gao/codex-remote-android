@@ -154,6 +154,7 @@ class MonitorService : Service() {
                                 null
                             }
                             if (prompts == null) continue
+                            bridge.setSessionPrompts(dev.id, sid, prompts)
                             val ids = prompts.mapNotNull { it.strOrNull("id") }.filter { it.isNotEmpty() }.toSet()
                             val it = notified.entries.iterator()
                             while (it.hasNext()) {
@@ -178,7 +179,16 @@ class MonitorService : Service() {
                                 val detail = p.str("heading").ifEmpty { p.str("reason") }
                                     .ifEmpty { (p.arr("questions")?.firstOrNull() as? JsonObject)?.str("title").orEmpty() }
                                 val body = if (detail.isNotEmpty()) "$kindLabel：$detail" else kindLabel
-                                Notifier.notifyApproval(this, dev.id, sid, "需要审批：$title", body)
+                                Notifier.notifyApproval(
+                                    context = this,
+                                    deviceId = dev.id,
+                                    sessionId = sid,
+                                    title = "需要审批：$title",
+                                    body = body,
+                                    promptId = pid,
+                                    allow = p.bool("allow") == true,
+                                    deny = p.bool("deny") == true,
+                                )
                             }
                         }
                     }

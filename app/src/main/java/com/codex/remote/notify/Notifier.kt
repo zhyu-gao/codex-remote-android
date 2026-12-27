@@ -17,8 +17,10 @@ object Notifier {
     const val CHANNEL_TASK_DONE = "codex_task_done"
     const val CHANNEL_SERVICE = "codex_monitor"
     const val SERVICE_NOTIFICATION_ID = 1001
+    private const val GROUP_ALERTS = "codex_remote_alerts"
     private const val NOTIF_ID_APPROVAL = 2001
     private const val NOTIF_ID_TASK_DONE = 2002
+    private const val NOTIF_ID_RESULT = 2003
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < 26) return
@@ -28,7 +30,8 @@ object Notifier {
                 description = "收到新的审批或问答请求时弹窗提醒"
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 350, 200, 350)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                // Approval content may include sensitive commands; hide details on a secure lockscreen.
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             nm.createNotificationChannel(ch)
         }
@@ -37,7 +40,7 @@ object Notifier {
                 description = "会话任务执行完成时弹窗提醒"
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 300, 150, 300)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             nm.createNotificationChannel(ch)
         }
@@ -65,6 +68,31 @@ object Notifier {
         )
     }
 
+    private fun decisionPendingIntent(
+        context: Context,
+        deviceId: String,
+        sessionId: String,
+        promptId: String,
+        decision: String,
+    ): PendingIntent {
+        val intent = Intent(context, ApprovalActionReceiver::class.java).apply {
+            action = ApprovalActionReceiver.ACTION_DECISION
+            putExtra(ApprovalActionReceiver.EXTRA_DEVICE_ID, deviceId)
+            putExtra(ApprovalActionReceiver.EXTRA_SESSION_ID, sessionId)
+            putExtra(ApprovalActionReceiver.EXTRA_PROMPT_ID, promptId)
+            putExtra(ApprovalActionReceiver.EXTRA_DECISION, decision)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            "$deviceId|$sessionId|$promptId|$decision".hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    fun approvalTag(deviceId: String, sessionId: String, promptId: String): String =
+        if (promptId.isEmpty()) "approval_${deviceId}_$sessionId" else "approval_${deviceId}_${sessionId}_$promptId"
+
     fun buildServiceNotification(context: Context): Notification {
         ensureChannels(context)
         val open = Intent(context, MainActivity::class.java).apply {
@@ -86,9 +114,18 @@ object Notifier {
             .build()
     }
 
-    fun notifyApproval(context: Context, deviceId: String, sessionId: String, title: String, body: String) {
+    fun notifyApproval(
+        context: Context,
+        deviceId: String,
+        sessionId: String,
+        title: String,
+        body: String,
+        promptId: String = "",
+        allow: Boolean = false,
+        deny: Boolean = false,
+    ) {
         ensureChannels(context)
-        val n = NotificationCompat.Builder(context, CHANNEL_APPROVAL)
+        val builder = NotificationCompat.Builder(context, CHANNEL_APPROVAL)
             .setSmallIcon(R.drawable.ic_stat_remote)
             .setContentTitle(title)
             .setContentText(body)
@@ -97,9 +134,36 @@ object Notifier {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
+            .setGroup(GROUP_ALERTS)
+            .setSortKey(System.currentTimeMillis().toString())
             .setContentIntent(chatPendingIntent(context, deviceId, sessionId, title))
-            .build()
-        post(context, "approval_${deviceId}_$sessionId", NOTIF_ID_APPROVAL, n)
+
+        val canDecide = promptId.isNotEmpty() && (allow || deny)
+        if (canDecide) {
+            if (allow) {
+                builder.addAction(
+                    NotificationCompat.Action.Builder(
+                        R.drawable.ic_stat_remote, "允许一次",
+                        decisionPendingIntent(context, deviceId, sessionId, promptId, "accept"),
+                    ).setAuthenticationRequired(true).build(),
+                )
+            }
+            if (deny) {
+                builder.addAction(
+                    NotificationCompat.Action.Builder(
+                        R.drawable.ic_stat_remote, "拒绝",
+                        decisionPendingIntent(context, deviceId, sessionId, promptId, "decline"),
+                    ).setAuthenticationRequired(true).build(),
+                )
+            }
+        } else {
+            val open = NotificationCompat.Action.Builder(
+                R.drawable.ic_stat_remote, "打开回答",
+                chatPendingIntent(context, deviceId, sessionId, title),
+            ).setAuthenticationRequired(true).build()
+            builder.addAction(open)
+        }
+        post(context, approvalTag(deviceId, sessionId, promptId), NOTIF_ID_APPROVAL, builder.build())
     }
 
     fun notifyTaskDone(context: Context, deviceId: String, sessionId: String, title: String, body: String) {
@@ -112,15 +176,49 @@ object Notifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setAutoCancel(true)
+            .setGroup(GROUP_ALERTS)
+            .setSortKey(System.currentTimeMillis().toString())
             .setContentIntent(chatPendingIntent(context, deviceId, sessionId, title))
             .build()
         post(context, "done_${deviceId}_$sessionId", NOTIF_ID_TASK_DONE, n)
     }
 
+    fun notifyDecisionResult(context: Context, title: String, approved: Boolean, succeeded: Boolean) {
+        ensureChannels(context)
+        val text = when {
+            !succeeded -> "提交失败，请打开 App 重试"
+            approved -> "已允许本次操作"
+            else -> "已拒绝本次操作"
+        }
+        val n = NotificationCompat.Builder(context, CHANNEL_TASK_DONE)
+            .setSmallIcon(R.drawable.ic_stat_remote)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setTimeoutAfter(6_000)
+            .setGroup(GROUP_ALERTS)
+            .build()
+        post(context, "decision_result", NOTIF_ID_RESULT, n)
+    }
+
+    fun clearApprovalNotification(context: Context, deviceId: String, sessionId: String, promptId: String) {
+        try {
+            NotificationManagerCompat.from(context).cancel(approvalTag(deviceId, sessionId, promptId), NOTIF_ID_APPROVAL)
+        } catch (_: Exception) {
+        }
+    }
+
     fun clearSessionNotifications(context: Context, deviceId: String, sessionId: String) {
         val nm = NotificationManagerCompat.from(context)
         try {
-            nm.cancel("approval_${deviceId}_$sessionId", NOTIF_ID_APPROVAL)
+            val prefix = "approval_${deviceId}_${sessionId}"
+            for (active in nm.activeNotifications) {
+                if (active.tag != null && (active.tag == prefix || active.tag.startsWith(prefix + "_"))) {
+                    nm.cancel(active.tag, active.id)
+                }
+            }
             nm.cancel("done_${deviceId}_$sessionId", NOTIF_ID_TASK_DONE)
         } catch (_: Exception) {
         }

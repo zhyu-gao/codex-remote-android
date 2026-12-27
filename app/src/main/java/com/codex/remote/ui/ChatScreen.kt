@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -24,11 +25,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codex.remote.net.DeviceInfo
 import com.codex.remote.net.RemoteBridge
 import com.codex.remote.notify.AppVisibility
@@ -37,6 +40,7 @@ import com.codex.remote.protocol.*
 import com.codex.remote.ui.components.ImageViewerDialog
 import com.codex.remote.ui.components.MarkdownText
 import com.codex.remote.ui.components.PromptDialog
+import com.codex.remote.ui.components.QuickPromptsSheet
 import com.codex.remote.ui.components.RemoteBase64Image
 import com.codex.remote.ui.components.SwitchAccountDialog
 import com.codex.remote.ui.theme.*
@@ -131,9 +135,13 @@ class ChatController(
                 if (bridge.connected.value && !initialLoaded) loadInitial()
             }
         }
+        var wasConnected = false
         scope.launch {
             bridge.connected.collect { isConn ->
-                if (isConn && !initialLoaded) loadInitial()
+                if (isConn) {
+                    if (!initialLoaded) loadInitial() else if (wasConnected) syncLatest()
+                }
+                wasConnected = isConn
             }
         }
         scope.launch {
@@ -345,8 +353,14 @@ class ChatController(
                 )
             )
         }
-        messages.clear()
-        messages.addAll(nextList)
+        // Incremental diff keeps Compose keys stable and avoids recomposing unchanged messages.
+        val common = minOf(messages.size, nextList.size)
+        var prefix = 0
+        while (prefix < common && messages[prefix] == nextList[prefix]) prefix++
+        var suffix = 0
+        while (suffix < common - prefix && messages[messages.size - 1 - suffix] == nextList[nextList.size - 1 - suffix]) suffix++
+        for (i in messages.size - 1 - suffix downTo prefix) messages.removeAt(i)
+        for (i in prefix until nextList.size - suffix) messages.add(i, nextList[i])
         nextCursor = buffer.nextCursor
         loadingOlder = false
         updateLatestPrompt(raw)
@@ -466,6 +480,7 @@ class ChatController(
             val rawPrompts = (result.arr("prompts") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
             val filtered = rawPrompts.filter { !answeredPrompts.contains(it.str("id")) }
             prompts = filtered
+            bridge.setSessionPrompts(deviceId, sessionId, filtered)
             promptNotice = formatPromptNotice(result.str("warning"))
             maybeAutoShowPrompt()
             val wasRunning = isRunning
@@ -685,6 +700,7 @@ class ChatController(
         answeredPrompts.add(promptId)
         promptModalPrompt = null
         prompts = prompts.filter { it.str("id") != promptId }
+        bridge.setSessionPrompts(deviceId, sessionId, prompts)
         sendStatus = "审批已提交"
         scope.launch {
             delay(400)
@@ -756,13 +772,14 @@ fun ChatScreen(
     }
 
     val listState = rememberLazyListState()
-    val clipboard = LocalClipboardManager.current
     val focusManager = LocalFocusManager.current
 
-    val isNearBottom: Boolean = run {
-        val info = listState.layoutInfo
-        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-        info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 3
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 3
+        }
     }
 
     // Scrolling through history hides the keyboard (common chat habit).
@@ -808,6 +825,11 @@ fun ChatScreen(
     var confirmFullAccess by remember { mutableStateOf(false) }
     var modelMenuOpen by remember { mutableStateOf(false) }
     var effortMenuOpen by remember { mutableStateOf(false) }
+    var quickSheetOpen by remember { mutableStateOf(false) }
+    var toolsExpanded by remember { mutableStateOf(false) }
+    var messageMenuFor by remember { mutableStateOf<String?>(null) }
+    val channelOk by bridge.connected.collectAsStateWithLifecycle()
+    val reconnecting by bridge.reconnecting.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
@@ -817,13 +839,21 @@ fun ChatScreen(
                         Column {
                             Text(controller.sessionTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
-                                Box(Modifier.size(6.dp).background(if (controller.online) SuccessGreen else Color(0xFF94A3B8), CircleShape))
+                                Box(Modifier.size(6.dp).background(if (controller.online) SuccessGreen else if (reconnecting) WarnAmber else Color(0xFF94A3B8), CircleShape))
                                 Spacer(Modifier.width(5.dp))
                                 val devName = bridge.getDevice(deviceId)?.name ?: ""
-                                val statusText = if (controller.online) {
-                                    listOf(devName, "在线", "仅本会话生效").filter { it.isNotEmpty() }.joinToString(" · ")
-                                } else "电脑离线或连接中…"
-                                Text(statusText, fontSize = 11.sp, color = if (controller.online) SuccessGreen else TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val statusText = when {
+                                    !channelOk && reconnecting -> "连接中断，正在自动重连…"
+                                    !channelOk -> "连接未就绪，点右上角刷新"
+                                    controller.online -> listOf(devName, "在线", "仅本会话生效").filter { it.isNotEmpty() }.joinToString(" · ")
+                                    else -> "$devName · 电脑离线或连接中…"
+                                }
+                                val statusColor = when {
+                                    !channelOk && reconnecting -> WarnAmber
+                                    controller.online -> SuccessGreen
+                                    else -> TextMuted
+                                }
+                                Text(statusText, fontSize = 11.sp, color = statusColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     },
@@ -878,9 +908,9 @@ fun ChatScreen(
                         ) { Text("查看待处理审批/回答（${effPrompts.size}）", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                     }
 
-                    // Account switch bar + tools
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                        if (controller.accountBarVisible) {
+                    // Account switch bar (expanded view only; collapsed view keeps a compact chip)
+                    if (toolsExpanded && controller.accountBarVisible) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                             Surface(
                                 shape = RoundedCornerShape(99.dp), color = Color(0xFFEFF6FF),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
@@ -898,13 +928,11 @@ fun ChatScreen(
                             }
                             Spacer(Modifier.width(6.dp))
                             Text(controller.accountNote, fontSize = 10.5.sp, color = TextMuted, maxLines = 1, modifier = Modifier.weight(1f, fill = false), overflow = TextOverflow.Ellipsis)
-                        } else {
-                            Spacer(Modifier.weight(1f))
                         }
                     }
 
-                    // Controls row (pill chips)
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Controls row (pill chips; compact by default to save keyboard space)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Box {
                             val modelLabel = controller.models.firstOrNull { (it.strOrNull("id") ?: it.str("name")) == controller.selectedModelId }
                                 ?.let { it.str("name").ifEmpty { it.str("id") } } ?: "模型"
@@ -914,8 +942,8 @@ fun ChatScreen(
                                 border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFDBEAFE)),
                                 modifier = Modifier.clickable(enabled = !controller.isRunning) { modelMenuOpen = true },
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
-                                    Text(modelLabel, fontSize = 11.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 108.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)) {
+                                    Text(modelLabel, fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 76.dp))
                                     Text(" ▾", fontSize = 10.sp, color = PrimaryBlue)
                                 }
                             }
@@ -930,14 +958,14 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        if (controller.efforts.isNotEmpty()) {
+                        if (toolsExpanded && controller.efforts.isNotEmpty()) {
                             Box {
                                 Surface(
                                     shape = RoundedCornerShape(99.dp),
                                     color = Color(0xFFF1F5F9),
                                     modifier = Modifier.clickable { effortMenuOpen = true },
                                 ) {
-                                    Text(effortLabel(controller.selectedEffort), fontSize = 11.5.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                                    Text(effortLabel(controller.selectedEffort), fontSize = 11.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
                                 }
                                 DropdownMenu(expanded = effortMenuOpen, onDismissRequest = { effortMenuOpen = false }) {
                                     for (e in controller.efforts) {
@@ -955,10 +983,20 @@ fun ChatScreen(
                         ) {
                             Text(
                                 if (controller.access == "full") "完全访问" else "需确认",
-                                fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
+                                fontSize = 11.sp, fontWeight = FontWeight.Medium,
                                 color = if (controller.access == "full") Color(0xFFB45309) else TextMuted,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                             )
+                        }
+                        if (!toolsExpanded && controller.accountBarVisible) {
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color(0xFFEFF6FF),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                                modifier = Modifier.clickable { controller.switchModalVisible = true },
+                            ) {
+                                Text("切号", fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                            }
                         }
                         Spacer(Modifier.weight(1f))
                         if (controller.isRunning) {
@@ -967,8 +1005,15 @@ fun ChatScreen(
                                 color = Color(0xFFFEE2E2),
                                 modifier = Modifier.clickable { controller.onStopRun() },
                             ) {
-                                Text("■ 停止", fontSize = 11.5.sp, color = DangerRed, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                Text("■ 停止", fontSize = 11.sp, color = DangerRed, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
                             }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = Color(0xFFF1F5F9),
+                            modifier = Modifier.clickable { toolsExpanded = !toolsExpanded },
+                        ) {
+                            Text(if (toolsExpanded) "▴ 收起" else "▾ 更多", fontSize = 11.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
                         }
                     }
 
@@ -1003,6 +1048,16 @@ fun ChatScreen(
 
                     // Input row
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFEFF6FF),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFDBEAFE)),
+                            modifier = Modifier.size(46.dp).clickable { quickSheetOpen = true },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("快捷", fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                            }
+                        }
                         OutlinedTextField(
                             value = controller.inputText,
                             onValueChange = { controller.onInputChange(it) },
@@ -1097,55 +1152,70 @@ fun ChatScreen(
 
             items(count = controller.messages.size, key = { controller.messages[it].id }) { idx ->
                 val m = controller.messages[idx]
+                val onQuote: (String) -> Unit = { text ->
+                    val snippet = text.take(80).replace("\n", " ")
+                    val prefix = "引用「$snippet」：\n"
+                    controller.onInputChange(prefix + controller.inputText)
+                }
                 if (m.isUser) {
                     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-                        Surface(
-                            color = BubbleUser,
-                            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
-                            modifier = Modifier.fillMaxWidth(0.9f),
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
-                                MarkdownText(m.content, isUser = true)
-                                MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
+                        Box(modifier = Modifier.fillMaxWidth(0.9f)) {
+                            Surface(
+                                color = BubbleUser,
+                                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                                modifier = Modifier.fillMaxWidth().pointerInput(m.id) {
+                                    detectTapGestures(onLongPress = { messageMenuFor = m.id })
+                                },
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+                                    MarkdownText(m.content, isUser = true)
+                                    MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
+                                }
                             }
+                            MessageActionMenu(
+                                expanded = messageMenuFor == m.id,
+                                content = m.content,
+                                onDismiss = { messageMenuFor = null },
+                                onQuote = onQuote,
+                            )
                         }
                         if (m.pending) {
                             Text("发送中…", fontSize = 10.5.sp, color = WarnAmber, modifier = Modifier.padding(end = 4.dp, top = 3.dp))
-                        } else {
-                            TextButton(
-                                onClick = { clipboard.setText(AnnotatedString(m.content)); Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show() },
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                modifier = Modifier.height(24.dp),
-                            ) { Text("复制", fontSize = 10.5.sp, color = TextMuted) }
                         }
                     }
                 } else {
-                    Surface(
-                        color = CardWhite,
-                        shape = RoundedCornerShape(16.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE8EDF5)),
-                        shadowElevation = 0.5.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier.size(20.dp).background(PrimaryBlue, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) { Text("C", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold) }
-                                Spacer(Modifier.width(7.dp))
-                                Text(m.author, fontSize = 12.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                                TextButton(
-                                    onClick = { clipboard.setText(AnnotatedString(m.content)); Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show() },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(26.dp),
-                                ) { Text("复制", fontSize = 11.sp, color = TextMuted) }
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            color = CardWhite,
+                            shape = RoundedCornerShape(16.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE8EDF5)),
+                            shadowElevation = 0.5.dp,
+                            modifier = Modifier.fillMaxWidth().pointerInput(m.id) {
+                                detectTapGestures(onLongPress = { messageMenuFor = m.id })
+                            },
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier.size(20.dp).background(PrimaryBlue, CircleShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) { Text("C", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold) }
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(m.author, fontSize = 12.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                    Text("长按：复制/引用", fontSize = 9.5.sp, color = Color(0xFF94A3B8))
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                MarkdownText(m.content, isUser = false)
+                                MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
                             }
-                            Spacer(Modifier.height(4.dp))
-                            MarkdownText(m.content, isUser = false)
-                            MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
                         }
+                        MessageActionMenu(
+                            expanded = messageMenuFor == m.id,
+                            content = m.content,
+                            onDismiss = { messageMenuFor = null },
+                            onQuote = onQuote,
+                        )
                     }
                 }
             }
@@ -1193,6 +1263,13 @@ fun ChatScreen(
         }
     }
 
+    if (quickSheetOpen) {
+        QuickPromptsSheet(
+            onPick = { controller.onInputChange(it) },
+            onDismiss = { quickSheetOpen = false },
+        )
+    }
+
     if (viewerUrls.isNotEmpty()) {
         ImageViewerDialog(viewerUrls, viewerIndex) { viewerUrls = emptyList() }
     }
@@ -1235,6 +1312,34 @@ fun ChatScreen(
             title = { Text("请核对发送结果") },
             text = { Text(msg) },
             confirmButton = { TextButton(onClick = { controller.showUnlockDialog = null }) { Text("知道了") } },
+        )
+    }
+}
+
+@Composable
+private fun MessageActionMenu(
+    expanded: Boolean,
+    content: String,
+    onDismiss: () -> Unit,
+    onQuote: (String) -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text("复制内容", fontSize = 13.sp) },
+            onClick = {
+                clipboard.setText(AnnotatedString(content))
+                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                onDismiss()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text("引用到输入框", fontSize = 13.sp) },
+            onClick = {
+                onQuote(content)
+                onDismiss()
+            },
         )
     }
 }

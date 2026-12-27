@@ -63,6 +63,25 @@ class RemoteBridge(
     private val _events = MutableSharedFlow<JsonObject>(extraBufferCapacity = 128)
     val events = _events.asSharedFlow()
 
+    private val _reconnecting = MutableStateFlow(false)
+    val reconnecting: StateFlow<Boolean> = _reconnecting.asStateFlow()
+
+    private val _pendingPrompts = MutableStateFlow<Map<String, List<JsonObject>>>(emptyMap())
+    val pendingPrompts: StateFlow<Map<String, List<JsonObject>>> = _pendingPrompts.asStateFlow()
+
+    fun setSessionPrompts(deviceId: String, sessionId: String, prompts: List<JsonObject>) {
+        val key = promptKey(deviceId, sessionId)
+        val cur = _pendingPrompts.value
+        if (prompts.isEmpty()) {
+            if (cur.containsKey(key)) _pendingPrompts.value = cur - key
+        } else if (cur[key] != prompts) {
+            _pendingPrompts.value = cur + (key to prompts)
+        }
+    }
+
+    fun pendingPromptCount(deviceId: String, sessionId: String): Int =
+        _pendingPrompts.value[promptKey(deviceId, sessionId)].orEmpty().size
+
     // Raw state objects keyed by device id (mutated only on serial scope)
     private var rawDevices = listOf<JsonObject>()
     private val links = HashMap<String, Link>()
@@ -154,6 +173,7 @@ class RemoteBridge(
                     ws = webSocket
                     connecting = false
                     currentSocketOpen = true
+                    _reconnecting.value = false
                     rawDevices = emptyList()
                     _connected.value = true
                     wsSendJson(buildJsonObject { put("type", "phone.refresh") })
@@ -200,6 +220,7 @@ class RemoteBridge(
     private fun scheduleReconnect(delayMs: Long) {
         reconnectJob?.cancel()
         if (!running || (!isForeground && !monitorMode) || auth.getToken().isEmpty()) return
+        _reconnecting.value = true
         reconnectJob = scope.launch {
             delay(delayMs)
             startOnScope()
@@ -214,10 +235,12 @@ class RemoteBridge(
             val old = ws
             ws = null
             currentSocketOpen = false
+            _reconnecting.value = false
             try { old?.close(1000, "stop") } catch (_: Exception) {}
             for (id in links.keys.toList()) dropLink(id)
             links.clear()
             rawDevices = emptyList()
+            _pendingPrompts.value = emptyMap()
             _connected.value = false
             rejectAllPending("已退出连接")
             emitState()
@@ -237,7 +260,10 @@ class RemoteBridge(
     fun onAppHide() {
         scope.launch {
             isForeground = false
-            if (!monitorMode) reconnectJob?.cancel()
+            if (!monitorMode) {
+                reconnectJob?.cancel()
+                _reconnecting.value = false
+            }
         }
     }
 
@@ -630,5 +656,9 @@ class RemoteBridge(
             deviceId = deviceId, instanceId = dev.instanceId, action = "accountBridge",
             op = op, params = params, timeoutMs = timeoutMs,
         ).await()
+    }
+
+    companion object {
+        fun promptKey(deviceId: String, sessionId: String): String = "$deviceId|$sessionId"
     }
 }
