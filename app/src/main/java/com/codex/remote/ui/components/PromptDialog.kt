@@ -119,8 +119,8 @@ fun PromptDialog(
                 return
             }
             val answers = questions.indices.map { i ->
-                inputs.getOrElse(i) { "" }.ifBlank {
-                    selected.getOrElse(i, emptySet()).firstOrNull() ?: ""
+                inputs.getOrNull(i).orEmpty().ifBlank {
+                    selected.getOrNull(i)?.firstOrNull() ?: ""
                 }
             }
             val text = if (answers.size == 1) answers[0] else answers.mapIndexed { i, a -> "${questions[i].title}\n$a" }.joinToString("\n\n")

@@ -42,6 +42,7 @@ fun DevicesScreen(
     onOpenSession: (deviceId: String, sessionId: String, title: String) -> Unit,
     onOpenUsage: (deviceId: String, threadId: String, title: String) -> Unit,
     onLogout: () -> Unit,
+    onCheckUpdate: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val devices by bridge.devices.collectAsStateWithLifecycle()
@@ -65,6 +66,9 @@ fun DevicesScreen(
                     }
                 },
                 actions = {
+                    TextButton(onClick = onCheckUpdate, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
+                        Text("更新", fontSize = 13.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                    }
                     IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
                     IconButton(onClick = { confirmLogout = true }) { Icon(Icons.Filled.ExitToApp, contentDescription = "退出", tint = TextMuted) }
                 },

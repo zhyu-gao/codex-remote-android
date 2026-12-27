@@ -6,14 +6,28 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.codex.remote.ui.*
+import com.codex.remote.ui.components.UpdateDialog
 import com.codex.remote.ui.theme.CodexTheme
+import com.codex.remote.ui.theme.PrimaryBlue
+import com.codex.remote.update.UpdateChecker
+import com.codex.remote.update.UpdateInfo
+import com.codex.remote.update.VersionCompare
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private sealed interface Screen {
     data object Login : Screen
@@ -54,7 +68,51 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppNav(container: AppContainer) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val checker = remember { UpdateChecker(context.applicationContext) }
+
     val stack = remember { mutableStateListOf<Screen>(Screen.Login) }
+
+    var updateDialogInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var statusDialog by remember { mutableStateOf<String?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var checkJob by remember { mutableStateOf<Job?>(null) }
+
+    fun triggerUpdateCheck(manual: Boolean) {
+        if (checkJob?.isActive == true) return
+        checkJob = scope.launch {
+            if (manual) {
+                checking = true
+                statusDialog = "正在检查 GitHub 最新版本…"
+            }
+            try {
+                val info = checker.fetchLatestRelease()
+                val cur = checker.currentVersion()
+                if (VersionCompare.isNewerVersion(info.tagName, cur)) {
+                    if (manual || checker.getIgnoredTag() != info.tagName) {
+                        statusDialog = null
+                        updateDialogInfo = info
+                    } else {
+                        statusDialog = null
+                    }
+                } else if (manual) {
+                    statusDialog = "当前已是最新版本（v$cur）。"
+                }
+            } catch (e: Exception) {
+                if (manual) {
+                    statusDialog = "检查更新失败：" + (e.message ?: "网络异常，请稍后重试")
+                }
+            } finally {
+                checking = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        delay(2000)
+        triggerUpdateCheck(manual = false)
+    }
 
     fun navigateTo(s: Screen) {
         if (s is Screen.Devices) {
@@ -86,6 +144,7 @@ private fun AppNav(container: AppContainer) {
                 stack.clear()
                 stack.add(Screen.Login)
             },
+            onCheckUpdate = { triggerUpdateCheck(manual = true) },
         )
         is Screen.Sessions -> SessionsScreen(
             bridge = container.bridge, deviceId = top.deviceId, projectId = top.projectId, projectName = top.projectName,
@@ -100,6 +159,30 @@ private fun AppNav(container: AppContainer) {
         is Screen.Usage -> UsageScreen(
             bridge = container.bridge, deviceId = top.deviceId, threadId = top.threadId, title = top.title,
             onBack = { pop() },
+        )
+    }
+
+    statusDialog?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { if (!checking) statusDialog = null },
+            title = { Text(if (checking) "检查更新" else "版本更新") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(enabled = !checking, onClick = { statusDialog = null }) { Text("确定", color = PrimaryBlue) }
+            },
+        )
+    }
+
+    updateDialogInfo?.let { info ->
+        UpdateDialog(
+            info = info,
+            currentVersion = checker.currentVersion(),
+            checker = checker,
+            onDismiss = { updateDialogInfo = null },
+            onIgnoreVersion = { tag ->
+                checker.setIgnoredTag(tag)
+                updateDialogInfo = null
+            },
         )
     }
 }
