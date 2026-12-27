@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -160,13 +161,14 @@ fun UpdateDialog(
 
                 Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     if (info.notes.isNotEmpty()) {
-                        Text(
-                            info.notes.take(1500),
-                            fontSize = 12.5.sp,
-                            color = TextMain,
-                            lineHeight = 18.sp,
-                            modifier = Modifier.fillMaxWidth().background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp)).padding(10.dp),
-                        )
+                        Surface(
+                            color = Color(0xFFF8FAFC),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BorderLight),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            MarkdownText(info.notes.take(2000), modifier = Modifier.padding(10.dp))
+                        }
                         Spacer(Modifier.height(10.dp))
                     }
                     Spacer(Modifier.height(10.dp))

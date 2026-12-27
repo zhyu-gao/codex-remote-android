@@ -1,5 +1,6 @@
 package com.codex.remote.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,6 +11,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -51,12 +55,17 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
                 .padding(horizontal = 24.dp, vertical = 36.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Surface(shape = RoundedCornerShape(20.dp), color = PrimaryBlue, modifier = Modifier.size(68.dp)) {
-                Box(contentAlignment = Alignment.Center) { Text("⌘", fontSize = 32.sp, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold) }
-            }
+            Box(
+                modifier = Modifier
+                    .size(70.dp)
+                    .shadow(10.dp, RoundedCornerShape(22.dp), ambientColor = Color(0x402563EB), spotColor = Color(0x402563EB))
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF60A5FA)))),
+                contentAlignment = Alignment.Center,
+            ) { Text("⌘", fontSize = 34.sp, color = Color.White, fontWeight = FontWeight.Bold) }
             Spacer(Modifier.height(16.dp))
             Text("Codex Remote", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
-            Text("远程查看会话、审批执行与切换账号", fontSize = 14.sp, color = TextMuted, modifier = Modifier.padding(top = 6.dp))
+            Text("远程查看会话、审批执行与切换账号", fontSize = 13.5.sp, color = TextMuted, modifier = Modifier.padding(top = 6.dp))
 
             Spacer(Modifier.height(28.dp))
 
@@ -70,23 +79,26 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
 
             if (!checking) {
                 Card(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    border = BorderStroke(1.dp, Color(0xFFE8EDF5)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
+                    Column(modifier = Modifier.padding(20.dp)) {
                         Text("账号密码登录", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                         Spacer(Modifier.height(14.dp))
                         OutlinedTextField(
                             value = username, onValueChange = { username = it },
                             label = { Text("用户名") }, singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth(), enabled = !loading,
                         )
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             value = password, onValueChange = { password = it },
                             label = { Text("密码") }, singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             trailingIcon = {
@@ -117,8 +129,8 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
                                 }
                             },
                             enabled = !loading,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
                         ) { Text(if (loading) "正在登录…" else "登 录", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
 
                         Spacer(Modifier.height(8.dp))

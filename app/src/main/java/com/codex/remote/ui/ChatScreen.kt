@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -684,27 +685,34 @@ fun ChatScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(controller.sessionTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (controller.online) "在线 · 仅本会话后续请求生效" else "电脑离线或连接中…", fontSize = 11.sp, color = if (controller.online) SuccessGreen else TextMuted)
-                    }
-                },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
-                actions = {
-                    if (controller.threadUuid() != null) {
-                        TextButton(onClick = { onOpenUsage(controller.threadUuid()!!) }) { Text("用量", color = PrimaryBlue, fontSize = 13.sp) }
-                    }
-                    IconButton(onClick = { controller.refreshAll() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
-            )
+            Column {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(controller.sessionTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
+                                Box(Modifier.size(6.dp).background(if (controller.online) SuccessGreen else Color(0xFF94A3B8), CircleShape))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (controller.online) "在线 · 仅本会话后续请求生效" else "电脑离线或连接中…", fontSize = 11.sp, color = if (controller.online) SuccessGreen else TextMuted)
+                            }
+                        }
+                    },
+                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
+                    actions = {
+                        if (controller.threadUuid() != null) {
+                            TextButton(onClick = { onOpenUsage(controller.threadUuid()!!) }) { Text("用量", color = PrimaryBlue, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                        }
+                        IconButton(onClick = { controller.refreshAll() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
+                )
+                HorizontalDivider(thickness = 1.dp, color = BorderLight)
+            }
         },
         bottomBar = {
             Surface(color = CardWhite, shadowElevation = 8.dp) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     if (controller.sendStatus.isNotEmpty()) {
                         Text(controller.sendStatus, fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -765,20 +773,28 @@ fun ChatScreen(
                         }
                     }
 
-                    // Controls row
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    // Controls row (pill chips)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box {
                             val modelLabel = controller.models.firstOrNull { (it.strOrNull("id") ?: it.str("name")) == controller.selectedModelId }
                                 ?.let { it.str("name").ifEmpty { it.str("id") } } ?: "模型"
-                            TextButton(onClick = { modelMenuOpen = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp), enabled = !controller.isRunning) {
-                                Text(modelLabel, fontSize = 12.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 110.dp))
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color(0xFFEFF6FF),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFDBEAFE)),
+                                modifier = Modifier.clickable(enabled = !controller.isRunning) { modelMenuOpen = true },
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                                    Text(modelLabel, fontSize = 11.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 108.dp))
+                                    Text(" ▾", fontSize = 10.sp, color = PrimaryBlue)
+                                }
                             }
                             DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { modelMenuOpen = false }) {
                                 for (m in controller.models) {
                                     val mid = m.strOrNull("id") ?: m.str("name")
                                     val label = m.str("name").ifEmpty { mid }
                                     DropdownMenuItem(
-                                        text = { Text(label, fontSize = 13.sp) },
+                                        text = { Text(label, fontSize = 13.sp, color = if (mid == controller.selectedModelId) PrimaryBlue else TextMain) },
                                         onClick = { modelMenuOpen = false; controller.onModelChange(mid) },
                                     )
                                 }
@@ -786,8 +802,12 @@ fun ChatScreen(
                         }
                         if (controller.efforts.isNotEmpty()) {
                             Box {
-                                TextButton(onClick = { effortMenuOpen = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
-                                    Text(effortLabel(controller.selectedEffort), fontSize = 12.sp, color = TextMuted)
+                                Surface(
+                                    shape = RoundedCornerShape(99.dp),
+                                    color = Color(0xFFF1F5F9),
+                                    modifier = Modifier.clickable { effortMenuOpen = true },
+                                ) {
+                                    Text(effortLabel(controller.selectedEffort), fontSize = 11.5.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
                                 }
                                 DropdownMenu(expanded = effortMenuOpen, onDismissRequest = { effortMenuOpen = false }) {
                                     for (e in controller.efforts) {
@@ -796,36 +816,66 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        TextButton(onClick = {
-                            if (controller.access == "full") controller.access = "ask" else confirmFullAccess = true
-                        }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
-                            Text(if (controller.access == "full") "完全访问" else "需确认", fontSize = 12.sp, color = if (controller.access == "full") WarnAmber else TextMuted)
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = if (controller.access == "full") Color(0xFFFEF3C7) else Color(0xFFF1F5F9),
+                            modifier = Modifier.clickable {
+                                if (controller.access == "full") controller.access = "ask" else confirmFullAccess = true
+                            },
+                        ) {
+                            Text(
+                                if (controller.access == "full") "完全访问" else "需确认",
+                                fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
+                                color = if (controller.access == "full") Color(0xFFB45309) else TextMuted,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            )
                         }
                         Spacer(Modifier.weight(1f))
                         if (controller.isRunning) {
-                            TextButton(onClick = { controller.onStopRun() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                Text("■ 停止", fontSize = 12.5.sp, color = DangerRed, fontWeight = FontWeight.Medium)
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color(0xFFFEE2E2),
+                                modifier = Modifier.clickable { controller.onStopRun() },
+                            ) {
+                                Text("■ 停止", fontSize = 11.5.sp, color = DangerRed, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
                             }
                         }
                     }
+
+                    Spacer(Modifier.height(6.dp))
 
                     // Input row
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = controller.inputText,
                             onValueChange = { controller.onInputChange(it) },
-                            placeholder = { Text("继续对话", fontSize = 14.sp) },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 160.dp),
-                            shape = RoundedCornerShape(22.dp),
+                            placeholder = { Text("继续对话…", fontSize = 14.sp, color = Color(0xFF94A3B8)) },
+                            modifier = Modifier.weight(1f).heightIn(min = 46.dp, max = 150.dp),
+                            shape = RoundedCornerShape(23.dp),
                             maxLines = 5,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = PrimaryBlue,
+                                unfocusedBorderColor = BorderLight,
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White,
+                                cursorColor = PrimaryBlue,
+                                focusedTextColor = TextMain,
+                                unfocusedTextColor = TextMain,
+                            ),
                         )
                         Button(
                             onClick = { controller.onSend() },
                             enabled = controller.inputText.trim().isNotEmpty() && !controller.sending,
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(23.dp),
                             contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier.size(48.dp),
-                        ) { Icon(Icons.Filled.Send, contentDescription = "发送", modifier = Modifier.size(20.dp)) }
+                            modifier = Modifier.size(46.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = PrimaryBlue,
+                                contentColor = Color.White,
+                                disabledContainerColor = Color(0xFFE2E8F0),
+                                disabledContentColor = Color(0xFF94A3B8),
+                            ),
+                        ) { Icon(Icons.Filled.Send, contentDescription = "发送", modifier = Modifier.size(19.dp)) }
                     }
                 }
             }
@@ -836,8 +886,8 @@ fun ChatScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (controller.nextCursor != null) {
                 item(key = "load-older") {
@@ -864,16 +914,18 @@ fun ChatScreen(
                 if (m.isUser) {
                     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                         Surface(
-                            color = BubbleUser, shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(0.88f),
+                            color = BubbleUser,
+                            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                            modifier = Modifier.fillMaxWidth(0.9f),
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
+                            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
                                 MarkdownText(m.content, isUser = true)
                                 MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
                             }
                         }
                         if (m.pending) {
-                            Text("发送中…", fontSize = 10.5.sp, color = WarnAmber, modifier = Modifier.padding(end = 4.dp, top = 2.dp))
+                            Text("发送中…", fontSize = 10.5.sp, color = WarnAmber, modifier = Modifier.padding(end = 4.dp, top = 3.dp))
                         } else {
                             TextButton(
                                 onClick = { clipboard.setText(AnnotatedString(m.content)); Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show() },
@@ -884,17 +936,27 @@ fun ChatScreen(
                     }
                 } else {
                     Surface(
-                        color = CardWhite, shape = RoundedCornerShape(14.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, BorderLight),
+                        color = CardWhite,
+                        shape = RoundedCornerShape(16.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE8EDF5)),
+                        shadowElevation = 0.5.dp,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(m.author, fontSize = 11.5.sp, color = TextMuted, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { clipboard.setText(AnnotatedString(m.content)); Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show() }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) {
-                                    Text("复制", fontSize = 11.sp, color = TextMuted)
-                                }
+                                Box(
+                                    modifier = Modifier.size(20.dp).background(PrimaryBlue, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) { Text("C", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold) }
+                                Spacer(Modifier.width(7.dp))
+                                Text(m.author, fontSize = 12.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                TextButton(
+                                    onClick = { clipboard.setText(AnnotatedString(m.content)); Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show() },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp),
+                                ) { Text("复制", fontSize = 11.sp, color = TextMuted) }
                             }
+                            Spacer(Modifier.height(4.dp))
                             MarkdownText(m.content, isUser = false)
                             MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
                         }
@@ -904,9 +966,18 @@ fun ChatScreen(
 
             if (controller.streamText.isNotEmpty()) {
                 item(key = "stream-live") {
-                    Surface(color = CardWhite, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                    Surface(
+                        color = CardWhite,
+                        shape = RoundedCornerShape(16.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = PrimaryBlue)
+                                Spacer(Modifier.width(7.dp))
+                                Text("Codex 正在输出…", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                            }
                             Spacer(Modifier.height(8.dp))
                             MarkdownText(controller.streamText)
                         }

@@ -1,5 +1,6 @@
 package com.codex.remote.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,29 +59,32 @@ fun SessionsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(proj?.str("name")?.ifEmpty { projectName } ?: projectName.ifEmpty { "项目会话" }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(dev?.name ?: "", fontSize = 11.sp, color = TextMuted)
-                    }
-                },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
-                actions = {
-                    TextButton(onClick = { if (proj != null) { createError = ""; newDialogOpen = true } }, enabled = proj != null && !creating) {
-                        Text("+ 新会话", fontSize = 13.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
-                    }
-                    IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
-            )
+            Column {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(proj?.str("name")?.ifEmpty { projectName } ?: projectName.ifEmpty { "项目会话" }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(dev?.name ?: "", fontSize = 11.sp, color = TextMuted)
+                        }
+                    },
+                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
+                    actions = {
+                        TextButton(onClick = { if (proj != null) { createError = ""; newDialogOpen = true } }, enabled = proj != null && !creating) {
+                            Text("+ 新会话", fontSize = 13.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                        }
+                        IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
+                )
+                HorizontalDivider(thickness = 1.dp, color = BorderLight)
+            }
         },
         containerColor = BgLight,
     ) { inner ->
         Column(modifier = Modifier.fillMaxSize().padding(inner)) {
             OutlinedTextField(
                 value = keyword, onValueChange = { keyword = it },
-                placeholder = { Text("搜索会话标题…", fontSize = 13.sp) },
+                placeholder = { Text("搜索会话标题…", fontSize = 13.sp, color = Color(0xFF94A3B8)) },
                 singleLine = true,
                 trailingIcon = {
                     if (keyword.isNotEmpty()) {
@@ -88,7 +92,14 @@ fun SessionsScreen(
                     }
                 },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = PrimaryBlue,
+                    unfocusedBorderColor = BorderLight,
+                    focusedContainerColor = CardWhite,
+                    unfocusedContainerColor = CardWhite,
+                    cursorColor = PrimaryBlue,
+                ),
             )
             if (rows.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
@@ -101,7 +112,7 @@ fun SessionsScreen(
                     val sid = s.str("id")
                     val title = s.str("title").ifEmpty { "未命名会话" }
                     val tid = threadUuidFromSessionId(sid)
-                    Surface(shape = RoundedCornerShape(12.dp), color = CardWhite, modifier = Modifier.fillMaxWidth()) {
+                    Surface(shape = RoundedCornerShape(14.dp), color = CardWhite, border = BorderStroke(1.dp, Color(0xFFE8EDF5)), modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable { onOpenSession(sid, title) }.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,

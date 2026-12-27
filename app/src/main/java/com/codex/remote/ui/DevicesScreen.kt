@@ -1,5 +1,6 @@
 package com.codex.remote.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -13,8 +14,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,22 +63,25 @@ fun DevicesScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("远程电脑", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                        if (username.isNotEmpty()) Text(username, fontSize = 11.sp, color = TextMuted)
-                    }
-                },
-                actions = {
-                    TextButton(onClick = onCheckUpdate, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
-                        Text("更新", fontSize = 13.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
-                    }
-                    IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
-                    IconButton(onClick = { confirmLogout = true }) { Icon(Icons.Filled.ExitToApp, contentDescription = "退出", tint = TextMuted) }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
-            )
+            Column {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("远程电脑", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                            if (username.isNotEmpty()) Text(username, fontSize = 11.sp, color = TextMuted)
+                        }
+                    },
+                    actions = {
+                        TextButton(onClick = onCheckUpdate, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
+                            Text("更新", fontSize = 13.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                        }
+                        IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
+                        IconButton(onClick = { confirmLogout = true }) { Icon(Icons.Filled.ExitToApp, contentDescription = "退出", tint = TextMuted) }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
+                )
+                HorizontalDivider(thickness = 1.dp, color = BorderLight)
+            }
         },
         containerColor = BgLight,
     ) { inner ->
@@ -184,7 +189,8 @@ private fun DeviceCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp), color = CardWhite,
+        shape = RoundedCornerShape(18.dp), color = CardWhite,
+        border = BorderStroke(1.dp, Color(0xFFE8EDF5)),
         shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -219,17 +225,28 @@ private fun DeviceCard(
             }
 
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = tab == 0,
-                    onClick = { tab = 0 },
-                    label = { Text("最近会话（${device.recent.size}）", fontSize = 12.sp) },
-                )
-                FilterChip(
-                    selected = tab == 1,
-                    onClick = { tab = 1 },
-                    label = { Text("项目（${device.projects.size}）", fontSize = 12.sp) },
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Color(0xFFF1F5F9), RoundedCornerShape(12.dp)).padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                val tabs = listOf("最近会话（${device.recent.size}）", "项目（${device.projects.size}）")
+                for ((i, title) in tabs.withIndex()) {
+                    val sel = tab == i
+                    Box(
+                        modifier = Modifier.weight(1f)
+                            .then(if (sel) Modifier.shadow(1.dp, RoundedCornerShape(10.dp)) else Modifier)
+                            .background(if (sel) Color.White else Color.Transparent, RoundedCornerShape(10.dp))
+                            .clickable { tab = i }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            title, fontSize = 12.sp,
+                            color = if (sel) PrimaryBlue else TextMuted,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
             }
 
             if (tab == 0) {
