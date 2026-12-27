@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.codex.remote.ui.theme.*
+import com.codex.remote.update.ApkMirrors
 import com.codex.remote.update.UpdateChecker
 import com.codex.remote.update.UpdateInfo
 import kotlinx.coroutines.launch
@@ -48,6 +50,8 @@ fun UpdateDialog(
     var statusIsError by remember(info.tagName) { mutableStateOf(false) }
     var downloadedFile by remember(info.tagName) { mutableStateOf<File?>(if (checker.isAlreadyDownloaded(info)) checker.targetApkFile(info) else null) }
     var awaitingPermission by remember(info.tagName) { mutableStateOf(false) }
+    var sourceMode by remember(info.tagName) { mutableStateOf(checker.getSourceMode()) }
+    var activeSource by remember(info.tagName) { mutableStateOf("") }
 
     fun launchInstaller(file: File): Boolean {
         return try {
@@ -99,7 +103,12 @@ fun UpdateDialog(
             statusIsError = false
             statusMsg = "正在从 GitHub 下载安装包…"
             try {
-                val f = checker.downloadApk(info) { p -> progress = p }
+                val f = checker.downloadApk(
+                    info = info,
+                    mode = sourceMode,
+                    onProgress = { p -> progress = p },
+                    onSourceChange = { label -> activeSource = label },
+                )
                 downloadedFile = f
                 progress = 1f
                 downloading = false
@@ -160,7 +169,26 @@ fun UpdateDialog(
                         )
                         Spacer(Modifier.height(10.dp))
                     }
-                    Text("说明：安装包由 GitHub 仓库正式发布并经签名与 SHA256 校验，覆盖安装不会清除账号与数据。", fontSize = 11.5.sp, color = TextMuted, lineHeight = 16.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Text("下载加速源（失败会自动切换）：", fontSize = 12.sp, color = TextMuted)
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for ((id, label) in ApkMirrors.MODE_LABELS) {
+                            FilterChip(
+                                selected = sourceMode == id,
+                                onClick = { sourceMode = id; checker.setSourceMode(id) },
+                                enabled = !downloading,
+                                label = { Text(label, fontSize = 11.5.sp) },
+                                modifier = Modifier.height(34.dp),
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text("说明：安装包经 SHA256 强校验与系统签名校验，覆盖安装不会清除账号与数据。", fontSize = 11.5.sp, color = TextMuted, lineHeight = 16.sp)
 
                     if (downloading) {
                         Spacer(Modifier.height(12.dp))
@@ -169,7 +197,10 @@ fun UpdateDialog(
                             modifier = Modifier.fillMaxWidth().height(6.dp),
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text("已下载 ${(progress * 100).toInt()}%", fontSize = 11.5.sp, color = PrimaryBlue)
+                        Text(
+                            "已下载 ${(progress * 100).toInt()}%" + (if (activeSource.isNotEmpty()) " · $activeSource" else ""),
+                            fontSize = 11.5.sp, color = PrimaryBlue,
+                        )
                     }
 
                     if (statusMsg.isNotEmpty()) {

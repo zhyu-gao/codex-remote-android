@@ -75,3 +75,17 @@ jobs:
             --title "Codex Remote Android ${GITHUB_REF_NAME}" \
             --notes $'Codex Remote 原生 Android 客户端（Kotlin + Jetpack Compose）\n\n- 原生 Compose 浅色界面，系统级键盘 adjustResize 适配\n- 端到端加密直连 Cockpit，支持会话聊天、审批、模型选择\n- 会话内直接切换后续请求账号、查看用量与请求记录\n- 默认服务器：https://115.159.41.122:8001' \
             || gh release upload "${GITHUB_REF_NAME}" out/CodexRemote-*.apk out/SHA256SUMS.txt --clobber
+
+      - name: Sync APK to domestic mirror server
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
+        run: |
+          test -n "$MIRROR_SSH_KEY"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$MIRROR_SSH_KEY" > ~/.ssh/mirror_key
+          chmod 600 ~/.ssh/mirror_key
+          ssh-keyscan -p 22 115.159.41.122 >> ~/.ssh/known_hosts 2>/dev/null || true
+          scp -i ~/.ssh/mirror_key -o StrictHostKeyChecking=yes out/CodexRemote-*.apk out/SHA256SUMS.txt root@115.159.41.122:/srv/codex-apk-dist/
+          ssh -i ~/.ssh/mirror_key -o StrictHostKeyChecking=yes root@115.159.41.122 "chmod 644 /srv/codex-apk-dist/*"
+          rm -f ~/.ssh/mirror_key

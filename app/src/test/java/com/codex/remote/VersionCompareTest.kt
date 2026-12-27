@@ -1,5 +1,6 @@
 package com.codex.remote
 
+import com.codex.remote.update.ApkMirrors
 import com.codex.remote.update.VersionCompare
 import com.codex.remote.update.findExpectedShaStatic
 import com.codex.remote.update.parseReleaseJsonStatic
@@ -59,5 +60,26 @@ class VersionCompareTest {
         val star = "$sha *CodexRemote-1.0.2.apk\n"
         assertEquals(sha, findExpectedShaStatic(star, "CodexRemote-1.0.2.apk"))
         assertNull(findExpectedShaStatic(text, "missing.apk"))
+    }
+
+    @Test
+    fun `mirror download plans respect mode and include fallbacks in auto mode`() {
+        val url = "https://github.com/zhyu-gao/codex-remote-android/releases/download/v1.0.3/CodexRemote-1.0.3.apk"
+        val auto = ApkMirrors.downloadPlan(ApkMirrors.MODE_AUTO, url, "CodexRemote-1.0.3.apk")
+        assertEquals(4, auto.size)
+        assertTrue(auto[0].second.startsWith("https://gh-proxy.com/https://github.com/"))
+        assertTrue(auto.any { it.second.startsWith("https://115.159.41.122:8001/apk-dist/") })
+        assertEquals(url, auto.last().second)
+
+        val dom = ApkMirrors.downloadPlan(ApkMirrors.MODE_DOMESTIC, url, "CodexRemote-1.0.3.apk")
+        assertEquals(1, dom.size)
+        assertEquals("https://115.159.41.122:8001/apk-dist/CodexRemote-1.0.3.apk", dom[0].second)
+
+        val dir = ApkMirrors.downloadPlan(ApkMirrors.MODE_DIRECT, url, "CodexRemote-1.0.3.apk")
+        assertEquals(1, dir.size)
+        assertEquals(url, dir[0].second)
+
+        val sha = ApkMirrors.shaUrlCandidates(url, null)
+        assertTrue(sha.first().startsWith("https://115.159.41.122:8001/apk-dist/"))
     }
 }
