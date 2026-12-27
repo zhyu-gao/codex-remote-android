@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Codex Remote</string>
+    <string name="widget_description">显示待审批数量与运行中的会话，点击直达</string>
 </resources>

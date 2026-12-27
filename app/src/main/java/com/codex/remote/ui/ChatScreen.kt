@@ -46,6 +46,7 @@ import com.codex.remote.ui.components.PromptDialog
 import com.codex.remote.ui.components.QuickPromptsSheet
 import com.codex.remote.ui.components.RemoteBase64Image
 import com.codex.remote.ui.components.SwitchAccountDialog
+import com.codex.remote.ui.components.VoiceInputButton
 import com.codex.remote.ui.theme.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
@@ -831,8 +832,43 @@ fun ChatScreen(
     var quickSheetOpen by remember { mutableStateOf(false) }
     var toolsExpanded by remember { mutableStateOf(false) }
     var messageMenuFor by remember { mutableStateOf<String?>(null) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchPos by remember { mutableIntStateOf(0) }
+    var highlightMsgId by remember { mutableStateOf<String?>(null) }
     val channelOk by bridge.connected.collectAsStateWithLifecycle()
     val reconnecting by bridge.reconnecting.collectAsStateWithLifecycle()
+
+    val searchHits = remember(searchQuery, controller.messages) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) emptyList()
+        else controller.messages.indices.filter { i ->
+            val m = controller.messages[i]
+            m.content.contains(q, ignoreCase = true) || m.author.contains(q, ignoreCase = true)
+        }
+    }
+
+    fun goSearch(delta: Int) {
+        if (searchHits.isEmpty()) return
+        searchPos = (searchPos + delta + searchHits.size) % searchHits.size
+        val idx = searchHits[searchPos]
+        val header = (if (controller.nextCursor != null) 1 else 0) +
+            (if (controller.loadingInitial && controller.messages.isEmpty()) 1 else 0)
+        highlightMsgId = controller.messages[idx].id
+        focusManager.clearFocus()
+        scope.launch {
+            try { listState.scrollToItem(header + idx) } catch (_: Exception) {}
+        }
+    }
+
+    LaunchedEffect(searchHits) {
+        if (searchHits.isNotEmpty()) {
+            searchPos = 0
+            goSearch(0)
+        } else {
+            highlightMsgId = null
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -869,16 +905,52 @@ fun ChatScreen(
                     },
                     navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
                     actions = {
+                        Surface(shape = PillShape, color = StatusSlateBg, modifier = Modifier.clickable {
+                            searchOpen = !searchOpen
+                            if (!searchOpen) highlightMsgId = null
+                        }) {
+                            Text("查找", color = TextMain, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        }
+                        Spacer(Modifier.width(3.dp))
+                        Surface(shape = PillShape, color = StatusSlateBg, modifier = Modifier.clickable {
+                            SessionExport.share(context, controller.sessionTitle, controller.messages)
+                        }) {
+                            Text("导出", color = TextMain, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        }
+                        Spacer(Modifier.width(3.dp))
                         if (controller.threadUuid() != null) {
                             Surface(shape = PillShape, color = StatusBlueBg, border = BorderStroke(1.dp, StatusBlueBorder), modifier = Modifier.clickable { onOpenUsage(controller.threadUuid()!!) }) {
-                                Text("用量", color = PrimaryBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                                Text("用量", color = PrimaryBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
                             }
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(3.dp))
                         }
                         IconButton(onClick = { controller.refreshAll() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
+                if (searchOpen) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it; searchPos = 0 },
+                            placeholder = { Text("查找消息内容…", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = PillShape,
+                        )
+                        Text(
+                            if (searchQuery.isBlank()) "" else "${if (searchHits.isEmpty()) 0 else searchPos + 1}/${searchHits.size}",
+                            fontSize = 11.sp, color = TextMuted,
+                        )
+                        TextButton(onClick = { goSearch(-1) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("↑", fontSize = 14.sp, color = PrimaryBlue) }
+                        TextButton(onClick = { goSearch(1) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("↓", fontSize = 14.sp, color = PrimaryBlue) }
+                        TextButton(onClick = { searchOpen = false; searchQuery = ""; highlightMsgId = null }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("关闭", fontSize = 11.5.sp, color = TextMuted) }
+                    }
+                }
                 HorizontalDivider(thickness = 1.dp, color = BorderLight)
             }
         },
@@ -1076,6 +1148,10 @@ fun ChatScreen(
                         ) {
                             Text("快捷", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
                         }
+                        VoiceInputButton { spoken ->
+                            val sep = if (controller.inputText.isBlank()) "" else " "
+                            controller.onInputChange(controller.inputText + sep + spoken)
+                        }
                         OutlinedTextField(
                             value = controller.inputText,
                             onValueChange = { controller.onInputChange(it) },
@@ -1177,7 +1253,8 @@ fun ChatScreen(
                             Surface(
                                 color = Color.Transparent,
                                 shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFC7DBFF)),
+                                border = if (highlightMsgId == m.id) androidx.compose.foundation.BorderStroke(2.dp, WarnAmber)
+                                    else androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFC7DBFF)),
                                 modifier = Modifier.fillMaxWidth()
                                     .background(UserBubbleGradient, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp))
                                     .pointerInput(m.id) {
@@ -1205,7 +1282,7 @@ fun ChatScreen(
                         Surface(
                             color = CardWhite,
                             shape = RoundedCornerShape(16.dp),
-                            border = SoftBorder,
+                            border = if (highlightMsgId == m.id) androidx.compose.foundation.BorderStroke(2.dp, WarnAmber) else SoftBorder,
                             shadowElevation = 1.dp,
                             modifier = Modifier.fillMaxWidth().pointerInput(m.id) {
                                 detectTapGestures(onLongPress = { messageMenuFor = m.id })

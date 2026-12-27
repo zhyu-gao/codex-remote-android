@@ -67,9 +67,11 @@ fun DevicesScreen(
     onLogout: () -> Unit,
     onCheckUpdate: () -> Unit = {},
     onEnableNotifications: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val settings = remember { SettingsRepo.get(context) }
     val devices by bridge.devices.collectAsStateWithLifecycle()
     val connected by bridge.connected.collectAsStateWithLifecycle()
     val reconnecting by bridge.reconnecting.collectAsStateWithLifecycle()
@@ -80,6 +82,8 @@ fun DevicesScreen(
     var quickSwitch by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var selectedId by remember { mutableStateOf(prefs.getString("selected_device_id", "").orEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
+    var onlyStars by remember { mutableStateOf(false) }
+    var stars by remember { mutableStateOf(emptyMap<String, String>()) }
     var notifEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -144,9 +148,15 @@ fun DevicesScreen(
     }
 
     LaunchedEffect(Unit) {
+        bridge.restoreInstanceSelection(settings.getAllInstances())
         bridge.start()
         bridge.refresh()
         username = auth.me()?.strOrNull("username") ?: ""
+    }
+
+    LaunchedEffect(selected?.id) {
+        val did = selected?.id
+        stars = if (did != null) settings.getStars(did) else emptyMap()
     }
 
     fun selectDevice(id: String) {
@@ -179,7 +189,7 @@ fun DevicesScreen(
                         }
                         Spacer(Modifier.width(4.dp))
                         IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
-                        IconButton(onClick = { confirmLogout = true }) { Icon(Icons.Filled.ExitToApp, contentDescription = "退出", tint = TextMuted) }
+                        IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, contentDescription = "设置", tint = PrimaryBlue) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
@@ -258,12 +268,22 @@ fun DevicesScreen(
                         pendingByDevice = pendingByDevice,
                         onSelect = { selectDevice(it) },
                         onOpenUsage = { onOpenUsage(cur.id, "", "服务用量") },
+                        onSelectInstance = { iid ->
+                            bridge.selectInstance(cur.id, iid)
+                            settings.setInstance(cur.id, iid)
+                        },
                     )
                 }
-                item(key = "device-content-${cur.id}") {
+                item(key = "device-content-${cur.id}-${cur.instanceId}") {
                     DeviceContentCard(
                         device = cur,
                         pendingMap = pendingMap,
+                        stars = stars,
+                        onlyStars = onlyStars,
+                        onToggleOnlyStars = { onlyStars = !onlyStars },
+                        onToggleStar = { sid, title ->
+                            stars = settings.setStar(cur.id, sid, if (stars.containsKey(sid)) "" else title)
+                        },
                         onOpenProject = { pid, pname -> onOpenProject(cur.id, pid, pname) },
                         onOpenSession = { sid, title -> onOpenSession(cur.id, sid, title) },
                         onQuickSwitch = { threadId, title -> quickSwitch = Triple(cur.id, threadId, title) },
@@ -410,6 +430,7 @@ private fun DeviceSwitcherCard(
     pendingByDevice: Map<String, Int>,
     onSelect: (String) -> Unit,
     onOpenUsage: () -> Unit,
+    onSelectInstance: (String) -> Unit,
 ) {
     Surface(
         shape = CardShape, color = CardWhite,
@@ -527,6 +548,37 @@ private fun DeviceSwitcherCard(
                     }
                 }
             }
+
+            if (selected.instances.size > 1) {
+                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("窗口", fontSize = 11.5.sp, color = TextMuted, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            for ((idx, inst) in selected.instances.withIndex()) {
+                                val sel = inst.id == selected.instanceId
+                                Surface(
+                                    shape = PillShape,
+                                    color = if (sel) StatusBlueBg else StatusSlateBg,
+                                    border = if (sel) BorderStroke(1.dp, StatusBlueBorder) else null,
+                                    modifier = Modifier.clickable { onSelectInstance(inst.id) },
+                                ) {
+                                    Text(
+                                        "窗口 ${idx + 1}${if (inst.online) "" else " · 离线"}",
+                                        fontSize = 11.5.sp,
+                                        color = if (sel) PrimaryBlue else TextMuted,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -535,6 +587,10 @@ private fun DeviceSwitcherCard(
 private fun DeviceContentCard(
     device: DeviceInfo,
     pendingMap: Map<String, List<JsonObject>>,
+    stars: Map<String, String>,
+    onlyStars: Boolean,
+    onToggleOnlyStars: () -> Unit,
+    onToggleStar: (String, String) -> Unit,
     onOpenProject: (String, String) -> Unit,
     onOpenSession: (String, String) -> Unit,
     onQuickSwitch: (threadId: String, title: String) -> Unit,
@@ -590,14 +646,39 @@ private fun DeviceContentCard(
             }
 
             Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = PillShape,
+                    color = if (onlyStars) StatusAmberBg else StatusSlateBg,
+                    border = if (onlyStars) BorderStroke(1.dp, StatusAmberBorder) else null,
+                    modifier = Modifier.clickable { onToggleOnlyStars() },
+                ) {
+                    Text(
+                        if (onlyStars) "★ 只看收藏" else "☆ 收藏筛选",
+                        fontSize = 11.sp,
+                        color = if (onlyStars) StatusAmberText else TextMuted,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+                if (stars.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("已收藏 ${stars.size}", fontSize = 10.5.sp, color = TextMuted)
+                }
+            }
 
             if (tab == 0) {
-                if (device.recent.isEmpty()) {
-                    Text("暂无最近会话（或正在同步…）", fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp))
+                val visibleRecent = if (onlyStars) device.recent.filter { stars.containsKey(it.str("id")) } else device.recent
+                if (visibleRecent.isEmpty()) {
+                    Text(
+                        if (onlyStars) "暂无收藏的会话" else "暂无最近会话（或正在同步…）",
+                        fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+                    )
                 }
-                val recentSorted = remember(device.recent, pendingMap) {
-                    device.recent.sortedWith(
-                        compareByDescending<JsonObject> { pendingMap[RemoteBridge.promptKey(device.id, it.str("id"))].orEmpty().size }
+                val recentSorted = remember(visibleRecent, pendingMap) {
+                    visibleRecent.sortedWith(
+                        compareByDescending<JsonObject> { stars.containsKey(it.str("id")) }
+                            .thenByDescending { pendingMap[RemoteBridge.promptKey(device.id, it.str("id"))].orEmpty().size }
                             .thenByDescending { it.bool("running") == true }
                             .thenByDescending { it.long("updatedAt") ?: 0L }
                     )
@@ -641,12 +722,23 @@ private fun DeviceContentCard(
                                     }
                                 }
                             }
+                            val starred = stars.containsKey(sid)
+                            Box(
+                                modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
+                                    .clickable { onToggleStar(sid, title) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (starred) "★" else "☆", fontSize = 16.sp,
+                                    color = if (starred) StatusAmberText else Color(0xFFCBD5E1),
+                                )
+                            }
                             if (tid != null && device.accountBridge) {
                                 Surface(shape = PillShape, color = StatusBlueBg, modifier = Modifier.clickable { onQuickSwitch(tid, title) }) {
                                     Text("切号", fontSize = 11.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
                                 }
                             } else {
-                                Text("›", fontSize = 18.sp, color = Color(0xFFCBD5E1), modifier = Modifier.padding(start = 6.dp))
+                                Text("›", fontSize = 18.sp, color = Color(0xFFCBD5E1), modifier = Modifier.padding(start = 2.dp))
                             }
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = Color(0xFFF0F3F8))

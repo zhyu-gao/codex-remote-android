@@ -193,6 +193,15 @@ class MonitorService : Service() {
                         }
                     }
                 }
+                val pendingCount = bridge.pendingPrompts.value.values.sumOf { it.size }
+                val runningTitle = bridge.devices.value
+                    .flatMap { it.recent }
+                    .firstOrNull { it.bool("running") == true }
+                    ?.str("title").orEmpty()
+                com.codex.remote.settings.SettingsRepo.get(this)
+                    .saveWidgetStatus(pendingCount, runningTitle)
+                com.codex.remote.widget.RemoteWidget.update(this)
+                RemoteTileService.update(this)
             } catch (_: Exception) {
             }
             delay(3500)

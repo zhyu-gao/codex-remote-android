@@ -104,6 +104,50 @@ class AuthRepo(context: Context) {
         setToken("")
     }
 
+    private suspend fun postApi(path: String, body: JsonObject): JsonObject? = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(apiUrl(path))
+            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        httpClient.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val err = runCatching { (appJson.parseToJsonElement(text) as? JsonObject)?.str("error") }.getOrNull()
+                throw IllegalStateException(err?.takeIf { it.isNotBlank() } ?: "请求失败（HTTP ${resp.code}）")
+            }
+            if (text.isBlank()) null
+            else runCatching { appJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        }
+    }
+
+    private suspend fun getApi(path: String): JsonElement? = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(apiUrl(path)).get().build()
+        httpClient.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val err = runCatching { (appJson.parseToJsonElement(text) as? JsonObject)?.str("error") }.getOrNull()
+                throw IllegalStateException(err?.takeIf { it.isNotBlank() } ?: "请求失败（HTTP ${resp.code}）")
+            }
+            if (text.isBlank()) null else runCatching { appJson.parseToJsonElement(text) }.getOrNull()
+        }
+    }
+
+    suspend fun logins(): List<JsonObject> = withContext(Dispatchers.IO) {
+        val el = getApi("logins")
+        (el as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
+    }
+
+    suspend fun revokeLogin(id: String) = postApi("logins/revoke", buildJsonObject { put("id", id) })
+
+    suspend fun changePassword(current: String, password: String) =
+        postApi("password", buildJsonObject { put("current", current); put("password", password) })
+
+    suspend fun pair(proof: String): JsonObject? =
+        postApi("pair", buildJsonObject { put("proof", proof.trim()) })
+
+    suspend fun unbind(deviceId: String) = postApi("unbind", buildJsonObject { put("id", deviceId) })
+
+    suspend fun register(username: String, password: String, invite: String) =
+        postApi("register", buildJsonObject { put("username", username.trim()); put("password", password); put("invite", invite.trim()) })
+
     companion object {
         const val DEFAULT_BASE = "https://115.159.41.122:8001"
         private const val KEY_BASE = "cr_api_base"

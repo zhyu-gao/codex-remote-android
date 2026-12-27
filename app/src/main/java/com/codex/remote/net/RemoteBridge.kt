@@ -15,6 +15,13 @@ import okhttp3.*
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
+data class RemoteInstance(
+    val id: String,
+    val online: Boolean,
+    val projects: List<JsonObject>,
+    val recent: List<JsonObject>,
+)
+
 data class DeviceInfo(
     val id: String,
     val name: String,
@@ -24,6 +31,7 @@ data class DeviceInfo(
     val instanceId: String,
     val projects: List<JsonObject>,
     val recent: List<JsonObject>,
+    val instances: List<RemoteInstance> = emptyList(),
 )
 
 class CommandCall(val id: String, val deferred: Deferred<JsonObject>) {
@@ -112,16 +120,38 @@ class RemoteBridge(
 
     private fun emitEvent(obj: JsonObject) { _events.tryEmit(obj) }
 
+    private val selectedInstances = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun selectInstance(deviceId: String, instanceId: String) {
+        selectedInstances[deviceId] = instanceId
+        scope.launch { emitState() }
+    }
+
+    fun restoreInstanceSelection(saved: Map<String, String>) {
+        for ((k, v) in saved) if (v.isNotEmpty()) selectedInstances[k] = v
+    }
+
     private fun emitState() {
-        _connected.value = ws != null && links.isNotEmpty() || currentSocketOpen
         _connected.value = currentSocketOpen
         _devices.value = rawDevices.map { d ->
-            val inst = d.arr("instances")?.firstOrNull() as? JsonObject
             val caps = d.obj("capabilities")
             val capsKind = caps?.strOrNull("kind") ?: ""
-            val projects = (inst?.arr("projects") ?: d.arr("projects") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
-            val recent = (inst?.arr("recent") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
-            val iid = inst?.strOrNull("id") ?: d.strOrNull("instanceId") ?: "__default__"
+            val arr = d.arr("instances") ?: JsonArray(emptyList())
+            val all = arr.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                RemoteInstance(
+                    id = o.str("id").ifEmpty { "__default__" },
+                    online = o.bool("online") == true,
+                    projects = (o.arr("projects") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject },
+                    recent = (o.arr("recent") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject },
+                )
+            }
+            val chosen = selectedInstances[d.str("id")]?.let { want -> all.firstOrNull { it.id == want } }
+                ?: all.firstOrNull()
+            val projects = chosen?.projects
+                ?: (d.arr("projects") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+            val recent = chosen?.recent ?: emptyList()
+            val iid = chosen?.id ?: d.strOrNull("instanceId") ?: "__default__"
             DeviceInfo(
                 id = d.str("id"),
                 name = d.str("name").ifEmpty { d.str("id") },
@@ -131,6 +161,7 @@ class RemoteBridge(
                 instanceId = iid,
                 projects = projects,
                 recent = recent,
+                instances = all,
             )
         }
     }
@@ -482,13 +513,17 @@ class RemoteBridge(
             if (msg.containsKey("recentUnavailable")) put("recentUnavailable", msg["recentUnavailable"]!!)
         }
         val devMap = LinkedHashMap<String, JsonElement>(dev)
+        val existingInstances = (dev.arr("instances") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+        val iid = inst.str("id")
+        val mergedInstances = existingInstances.filter { it.str("id") != iid }.toMutableList()
+        mergedInstances.add(0, inst)
         devMap["snapshot"] = msg
         devMap["agentVersion"] = JsonPrimitive(caps.agentVersion)
         devMap["agentKind"] = JsonPrimitive(caps.kind)
         devMap["capabilities"] = capsObj
         devMap["supportsImages"] = JsonPrimitive(msg.bool("supportsImages") == true)
         devMap["projects"] = projectsOut
-        devMap["instances"] = JsonArray(listOf(inst))
+        devMap["instances"] = JsonArray(mergedInstances)
         val updatedDev = JsonObject(devMap)
         rawDevices = rawDevices.map { if (it.str("id") == id) updatedDev else it }
         emitState()

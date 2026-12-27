@@ -1,41 +1,77 @@
 package com.codex.remote.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-val BgLight = Color(0xFFF5F7FB)
-val CardWhite = Color(0xFFFFFFFF)
-val PrimaryBlue = Color(0xFF2563EB)
-val TextMain = Color(0xFF16233B)
-val TextMuted = Color(0xFF64748B)
-val BorderLight = Color(0xFFE6ECF5)
-val BubbleUser = Color(0xFFE8F2FF)
-val BubbleUserText = Color(0xFF1E3A8A)
-val SuccessGreen = Color(0xFF16A34A)
-val DangerRed = Color(0xFFDC2626)
-val WarnAmber = Color(0xFFD97706)
+val LocalDarkTheme = staticCompositionLocalOf { false }
+
+val BgLight: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF0B1220) else Color(0xFFF5F7FB)
+val CardWhite: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF151F33) else Color(0xFFFFFFFF)
+val PrimaryBlue: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF60A5FA) else Color(0xFF2563EB)
+val TextMain: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFFE8EEF9) else Color(0xFF16233B)
+val TextMuted: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF94A3B8) else Color(0xFF64748B)
+val BorderLight: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF26354E) else Color(0xFFE6ECF5)
+val BubbleUser: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF1E3A5F) else Color(0xFFE8F2FF)
+val BubbleUserText: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFFDBEAFE) else Color(0xFF1E3A8A)
+val SuccessGreen: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF4ADE80) else Color(0xFF16A34A)
+val DangerRed: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFFF87171) else Color(0xFFDC2626)
+val WarnAmber: Color
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFFFBBF24) else Color(0xFFD97706)
 
 private val LightColors = lightColorScheme(
-    primary = PrimaryBlue,
+    primary = Color(0xFF2563EB),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE0EDFF),
     onPrimaryContainer = Color(0xFF1E3A8A),
-    background = BgLight,
-    onBackground = TextMain,
-    surface = CardWhite,
-    onSurface = TextMain,
+    background = Color(0xFFF5F7FB),
+    onBackground = Color(0xFF16233B),
+    surface = Color.White,
+    onSurface = Color(0xFF16233B),
     surfaceVariant = Color(0xFFF1F5F9),
-    onSurfaceVariant = TextMain,
+    onSurfaceVariant = Color(0xFF16233B),
     outline = Color(0xFFCBD5E1),
-    outlineVariant = BorderLight,
-    error = DangerRed,
+    outlineVariant = Color(0xFFE6ECF5),
+    error = Color(0xFFDC2626),
     errorContainer = Color(0xFFFEE2E2),
     surfaceTint = Color.Transparent,
 )
 
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF60A5FA),
+    onPrimary = Color(0xFF0B1220),
+    primaryContainer = Color(0xFF1E3A5F),
+    onPrimaryContainer = Color(0xFFDBEAFE),
+    background = Color(0xFF0B1220),
+    onBackground = Color(0xFFE8EEF9),
+    surface = Color(0xFF151F33),
+    onSurface = Color(0xFFE8EEF9),
+    surfaceVariant = Color(0xFF1E293B),
+    onSurfaceVariant = Color(0xFFCBD5E1),
+    outline = Color(0xFF334155),
+    outlineVariant = Color(0xFF26354E),
+    error = Color(0xFFF87171),
+    errorContainer = Color(0xFF451A1A),
+    surfaceTint = Color.Transparent,
+)
+
 @Composable
-fun CodexTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = LightColors, content = content)
+fun CodexTheme(dark: Boolean = false, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalDarkTheme provides dark) {
+        MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, content = content)
+    }
 }

@@ -17,12 +17,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codex.remote.net.RemoteBridge
+import com.codex.remote.settings.SettingsRepo
 import com.codex.remote.protocol.arr
 import com.codex.remote.protocol.bool
 import com.codex.remote.protocol.long
@@ -49,8 +51,12 @@ fun SessionsScreen(
     val devices by bridge.devices.collectAsStateWithLifecycle()
     val pendingMap by bridge.pendingPrompts.collectAsStateWithLifecycle()
     val dev = devices.firstOrNull { it.id == deviceId }
+    val context = LocalContext.current
+    val settings = remember { SettingsRepo.get(context) }
     val scope = rememberCoroutineScope()
     var keyword by remember { mutableStateOf("") }
+    var onlyStars by remember { mutableStateOf(false) }
+    var stars by remember { mutableStateOf(settings.getStars(deviceId)) }
     var switchTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var newDialogOpen by remember { mutableStateOf(false) }
     var newText by remember { mutableStateOf("") }
@@ -61,9 +67,11 @@ fun SessionsScreen(
     val proj = dev?.projects?.firstOrNull { (it as? kotlinx.serialization.json.JsonObject)?.str("id") == projectId }
     val all = (proj?.arr("sessions") ?: emptyList()).filterIsInstance<kotlinx.serialization.json.JsonObject>()
     val rows = all
-        .filter { keyword.isBlank() || it.str("title").contains(keyword.trim(), ignoreCase = true) }
+        .filter { !onlyStars || stars.containsKey(it.str("id")) }
+        .filter { keyword.isBlank() || it.str("title").contains(keyword.trim(), ignoreCase = true) || stars[it.str("id")].orEmpty().contains(keyword.trim(), ignoreCase = true) }
         .sortedWith(
-            compareByDescending<kotlinx.serialization.json.JsonObject> { pendingMap[RemoteBridge.promptKey(deviceId, it.str("id"))].orEmpty().size }
+            compareByDescending<kotlinx.serialization.json.JsonObject> { stars.containsKey(it.str("id")) }
+                .thenByDescending { pendingMap[RemoteBridge.promptKey(deviceId, it.str("id"))].orEmpty().size }
                 .thenByDescending { it.bool("running") == true }
                 .thenByDescending { it.long("updatedAt") ?: 0L }
         )
@@ -119,6 +127,29 @@ fun SessionsScreen(
                     cursorColor = PrimaryBlue,
                 ),
             )
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = PillShape,
+                    color = if (onlyStars) StatusAmberBg else StatusSlateBg,
+                    border = if (onlyStars) BorderStroke(1.dp, StatusAmberBorder) else null,
+                    modifier = Modifier.clickable { onlyStars = !onlyStars },
+                ) {
+                    Text(
+                        if (onlyStars) "★ 只看收藏" else "☆ 收藏筛选",
+                        fontSize = 11.sp,
+                        color = if (onlyStars) StatusAmberText else TextMuted,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
+                if (stars.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("已收藏 ${stars.size}", fontSize = 10.5.sp, color = TextMuted)
+                }
+            }
             if (pendingTotal > 0) {
                 Surface(
                     shape = InnerCardShape,
@@ -190,6 +221,17 @@ fun SessionsScreen(
                                         StatusPill("进行中", StatusGreenBg, StatusGreenText)
                                     }
                                 }
+                            }
+                            val starred = stars.containsKey(sid)
+                            Box(
+                                modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
+                                    .clickable { stars = settings.setStar(deviceId, sid, if (starred) "" else title) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (starred) "★" else "☆", fontSize = 16.sp,
+                                    color = if (starred) StatusAmberText else Color(0xFFCBD5E1),
+                                )
                             }
                             if (tid != null && (dev?.accountBridge != false)) {
                                 Surface(shape = PillShape, color = StatusBlueBg, modifier = Modifier.clickable { switchTarget = tid to title }) {

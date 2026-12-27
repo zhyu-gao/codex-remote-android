@@ -24,13 +24,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.codex.remote.notify.AppVisibility
 import com.codex.remote.notify.MonitorService
 import com.codex.remote.notify.NotifRouter
 import com.codex.remote.notify.Notifier
+import com.codex.remote.settings.SettingsRepo
 import com.codex.remote.ui.*
+import com.codex.remote.ui.components.AppLockGate
 import com.codex.remote.ui.components.UpdateDialog
 import com.codex.remote.ui.theme.CodexTheme
 import com.codex.remote.ui.theme.PrimaryBlue
@@ -46,6 +49,7 @@ import kotlinx.coroutines.withContext
 private sealed interface Screen {
     data object Login : Screen
     data object Devices : Screen
+    data object Settings : Screen
     data class Sessions(val deviceId: String, val projectId: String, val projectName: String) : Screen
     data class Chat(val deviceId: String, val sessionId: String, val title: String) : Screen
     data class Usage(val deviceId: String, val threadId: String, val title: String) : Screen
@@ -53,10 +57,21 @@ private sealed interface Screen {
 
 class MainActivity : ComponentActivity() {
 
+    private fun applySecureFlag() {
+        val secure = SettingsRepo.get(this).secureScreen
+        if (secure) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applySecureFlag()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = true
+        applySecureFlag()
         Notifier.ensureChannels(this)
         handleDeepLink(intent)
 
@@ -77,7 +92,19 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(observer)
 
         setContent {
-            CodexTheme {
+            val settings = remember { SettingsRepo.get(this@MainActivity) }
+            val themeMode by settings.themeFlow.collectAsStateWithLifecycle()
+            val systemDark = androidx.compose.ui.platform.LocalConfiguration.current.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val dark = when (themeMode) {
+                "dark" -> true
+                "system" -> systemDark
+                else -> false
+            }
+            LaunchedEffect(dark) {
+                WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !dark
+            }
+            CodexTheme(dark = dark) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     AppNav(container)
                 }
@@ -104,6 +131,18 @@ private fun AppNav(container: AppContainer) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val checker = remember { UpdateChecker(context.applicationContext) }
+    val settings = remember { SettingsRepo.get(context.applicationContext) }
+
+    var locked by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (settings.appLockEnabled && container.auth.getToken().isNotEmpty() &&
+            System.currentTimeMillis() - settings.lastUnlockAt > 60_000L
+        ) locked = true
+    }
+    if (locked) {
+        AppLockGate(settings) { locked = false }
+        return
+    }
 
     val stack = remember { mutableStateListOf<Screen>(Screen.Login) }
 
@@ -220,6 +259,7 @@ private fun AppNav(container: AppContainer) {
                 stack.add(Screen.Login)
             },
             onCheckUpdate = { triggerUpdateCheck(manual = true) },
+            onOpenSettings = { navigateTo(Screen.Settings) },
             onEnableNotifications = {
                 val missingPermission = Build.VERSION.SDK_INT >= 33 &&
                     ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -252,6 +292,16 @@ private fun AppNav(container: AppContainer) {
         is Screen.Usage -> UsageScreen(
             bridge = container.bridge, deviceId = top.deviceId, threadId = top.threadId, title = top.title,
             onBack = { pop() },
+        )
+        is Screen.Settings -> SettingsScreen(
+            auth = container.auth, bridge = container.bridge, settings = settings,
+            onBack = { pop() },
+            onCheckUpdate = { triggerUpdateCheck(manual = true) },
+            onLogout = {
+                MonitorService.stop(context)
+                stack.clear()
+                stack.add(Screen.Login)
+            },
         )
     }
 

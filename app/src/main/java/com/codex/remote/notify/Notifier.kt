@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.codex.remote.MainActivity
 import com.codex.remote.R
+import com.codex.remote.settings.SettingsRepo
 
 object Notifier {
     const val CHANNEL_APPROVAL = "codex_approval"
@@ -167,6 +168,7 @@ object Notifier {
     }
 
     fun notifyTaskDone(context: Context, deviceId: String, sessionId: String, title: String, body: String) {
+        if (SettingsRepo.get(context).isDndNow()) return
         ensureChannels(context)
         val n = NotificationCompat.Builder(context, CHANNEL_TASK_DONE)
             .setSmallIcon(R.drawable.ic_stat_remote)
@@ -184,6 +186,7 @@ object Notifier {
     }
 
     fun notifyDecisionResult(context: Context, title: String, approved: Boolean, succeeded: Boolean) {
+        if (SettingsRepo.get(context).isDndNow()) return
         ensureChannels(context)
         val text = when {
             !succeeded -> "提交失败，请打开 App 重试"
