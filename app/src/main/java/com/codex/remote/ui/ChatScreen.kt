@@ -1,7 +1,14 @@
 package com.codex.remote.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
 import android.widget.Toast
+import java.io.ByteArrayOutputStream
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -98,10 +106,53 @@ class ChatController(
     var streamText by mutableStateOf("")
     var inputText by mutableStateOf(draftPrefs.getString(draftKey, "") ?: "")
         private set
+    var pendingImages by mutableStateOf<List<String>>(emptyList())
+        private set
 
     fun onInputChange(value: String) {
         inputText = value
         draftPrefs.edit().putString(draftKey, value).apply()
+    }
+
+    fun addImage(context: Context, uri: Uri) {
+        if (pendingImages.size >= 4) { sendStatus = "最多添加 4 张图片"; return }
+        try {
+            val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
+            var bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return
+            val scale = minOf(1f, 1024f / maxOf(bmp.width, bmp.height).toFloat())
+            if (scale < 1f) {
+                bmp = Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            }
+            var dataUrl = ""
+            var quality = 85
+            while (quality >= 50) {
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                val candidate = "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                if (candidate.length <= 1_500_000) { dataUrl = candidate; break }
+                quality -= 10
+            }
+            if (dataUrl.isEmpty()) { sendStatus = "图片过大，请换一张"; return }
+            pendingImages = pendingImages + dataUrl
+            sendStatus = "已添加 ${pendingImages.size} 张图片"
+        } catch (e: Exception) {
+            sendStatus = "读取图片失败：${e.message ?: "未知错误"}"
+        }
+    }
+
+    fun removeImage(index: Int) {
+        pendingImages = pendingImages.filterIndexed { i, _ -> i != index }
+    }
+
+    private fun imagesField(builder: kotlinx.serialization.json.JsonObjectBuilder) {
+        if (pendingImages.isNotEmpty()) {
+            builder.put("images", kotlinx.serialization.json.JsonArray(pendingImages.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        }
     }
     var sending by mutableStateOf(false)
     var sendStatus by mutableStateOf("")
@@ -164,6 +215,37 @@ class ChatController(
             loadInitial()
             refreshAccountBar()
         }
+    }
+
+    suspend fun renameSession(newTitle: String): String {
+        val name = newTitle.trim()
+        if (name.isEmpty()) return "请输入会话标题"
+        val res = bridge.rawCommand(
+            deviceId, instanceId(), sessionId, action = "renameThread",
+            fields = buildJsonObject { put("text", name) }, timeoutMs = 20_000,
+        ).await()
+        if (res.bool("updated") == true) {
+            sessionTitle = name
+            return ""
+        }
+        return "重命名未确认"
+    }
+
+    suspend fun archiveSession(): String {
+        val res = bridge.rawCommand(
+            deviceId, instanceId(), sessionId, action = "archiveThread",
+            timeoutMs = 20_000,
+        ).await()
+        return if (res.bool("archived") == true) "" else "归档未确认"
+    }
+
+    suspend fun searchAcrossSessions(keyword: String): List<JsonObject> {
+        if (keyword.isBlank()) return emptyList()
+        val res = bridge.rawCommand(
+            deviceId, instanceId(), "new", action = "searchSessions",
+            fields = buildJsonObject { put("text", keyword.trim()) }, timeoutMs = 25_000,
+        ).await()
+        return (res.arr("matches") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
     }
 
     fun dispose() {
@@ -515,12 +597,14 @@ class ChatController(
 
     fun onSend() {
         val text = inputText.trim()
-        if (text.isEmpty() || sending) return
+        val images = pendingImages
+        if ((text.isEmpty() && images.isEmpty()) || sending) return
         if (isRunning) { onQueue(); return }
         if (!bridge.connected.value) { sendStatus = "连接未就绪，请稍候"; return }
         val optId = "local-opt-" + System.currentTimeMillis() + "-" + optimisticItems.size
-        optimisticItems.add(OptimisticItem(localId = optId, text = text, baseCount = messages.size))
+        optimisticItems.add(OptimisticItem(localId = optId, text = text.ifEmpty { "[图片]" }, baseCount = messages.size))
         onInputChange("")
+        pendingImages = emptyList()
         renderBuffer(false)
         scrollTick++
         sending = true
@@ -530,6 +614,7 @@ class ChatController(
             put("access", access)
             if (selectedModelId.isNotEmpty()) put("model", selectedModelId)
             if (selectedEffort.isNotEmpty()) put("effort", selectedEffort)
+            imagesField(this)
         }
         val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "sendMessage", fields = fields, timeoutMs = 25_000)
         scope.launch {
@@ -554,7 +639,7 @@ class ChatController(
     /** Adds the typed message to Codex's follow-up queue (sent after the current turn ends). */
     fun onQueue() {
         val text = inputText.trim()
-        if (text.isEmpty() || sending) return
+        if ((text.isEmpty() && pendingImages.isEmpty()) || sending) return
         if (!bridge.connected.value) { sendStatus = "连接未就绪，请稍候"; return }
         val tid = currentTurnId
         if (tid.isEmpty()) {
@@ -564,7 +649,11 @@ class ChatController(
         }
         sending = true
         sendStatus = "正在加入排队…"
-        val fields = buildJsonObject { put("turnId", tid); put("text", text) }
+        val fields = buildJsonObject {
+            put("turnId", tid)
+            put("text", text)
+            imagesField(this)
+        }
         val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "queueMessage", fields = fields, timeoutMs = 25_000)
         scope.launch {
             try {
@@ -572,6 +661,7 @@ class ChatController(
                 if (closed) return@launch
                 sending = false
                 onInputChange("")
+                pendingImages = emptyList()
                 sendStatus = "已加入排队，将在当前任务结束后发送"
                 delay(400)
                 pollControls()
@@ -589,7 +679,7 @@ class ChatController(
     /** Steers the running turn immediately with the typed message. */
     fun onSteer() {
         val text = inputText.trim()
-        if (text.isEmpty() || sending) return
+        if ((text.isEmpty() && pendingImages.isEmpty()) || sending) return
         if (!bridge.connected.value) { sendStatus = "连接未就绪，请稍候"; return }
         val tid = currentTurnId
         if (tid.isEmpty()) {
@@ -599,7 +689,11 @@ class ChatController(
         }
         sending = true
         sendStatus = "正在插入当前任务…"
-        val fields = buildJsonObject { put("turnId", tid); put("text", text) }
+        val fields = buildJsonObject {
+            put("turnId", tid)
+            put("text", text)
+            imagesField(this)
+        }
         val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "steerMessage", fields = fields, timeoutMs = 25_000)
         scope.launch {
             try {
@@ -607,6 +701,7 @@ class ChatController(
                 if (closed) return@launch
                 sending = false
                 onInputChange("")
+                pendingImages = emptyList()
                 sendStatus = "已插入当前任务"
                 delay(800)
                 syncLatest()
@@ -760,6 +855,7 @@ fun ChatScreen(
     title: String,
     onBack: () -> Unit,
     onOpenUsage: (threadUuid: String) -> Unit,
+    onOpenSession: (deviceId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -832,6 +928,18 @@ fun ChatScreen(
     var quickSheetOpen by remember { mutableStateOf(false) }
     var toolsExpanded by remember { mutableStateOf(false) }
     var messageMenuFor by remember { mutableStateOf<String?>(null) }
+    var sessionMenuOpen by remember { mutableStateOf(false) }
+    var renameDialog by remember { mutableStateOf(false) }
+    var renameInput by remember { mutableStateOf("") }
+    var confirmArchive by remember { mutableStateOf(false) }
+    var fullSearchOpen by remember { mutableStateOf(false) }
+    var fullSearchQuery by remember { mutableStateOf("") }
+    var fullSearchHits by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var fullSearchBusy by remember { mutableStateOf(false) }
+    var fullSearchError by remember { mutableStateOf("") }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        for (u in uris.take(4)) controller.addImage(context, u)
+    }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchPos by remember { mutableIntStateOf(0) }
@@ -905,6 +1013,26 @@ fun ChatScreen(
                     },
                     navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
                     actions = {
+                        Box {
+                            Surface(shape = PillShape, color = StatusSlateBg, modifier = Modifier.clickable { sessionMenuOpen = true }) {
+                                Text("会话 ▾", color = TextMain, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            }
+                            DropdownMenu(expanded = sessionMenuOpen, onDismissRequest = { sessionMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("搜正文（跨会话）", fontSize = 13.sp) },
+                                    onClick = { sessionMenuOpen = false; fullSearchOpen = true; fullSearchError = "" },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("重命名会话", fontSize = 13.sp) },
+                                    onClick = { sessionMenuOpen = false; renameInput = controller.sessionTitle; renameDialog = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("归档会话", fontSize = 13.sp, color = DangerRed) },
+                                    onClick = { sessionMenuOpen = false; confirmArchive = true },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(3.dp))
                         Surface(shape = PillShape, color = StatusSlateBg, modifier = Modifier.clickable {
                             searchOpen = !searchOpen
                             if (!searchOpen) highlightMsgId = null
@@ -1136,6 +1264,24 @@ fun ChatScreen(
                         }
                     }
 
+                    if (controller.pendingImages.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            controller.pendingImages.forEachIndexed { idx, url ->
+                                Box(modifier = Modifier.size(58.dp).clip(RoundedCornerShape(10.dp))) {
+                                    RemoteBase64Image(url, onClick = { viewerUrls = controller.pendingImages; viewerIndex = idx })
+                                    Box(
+                                        modifier = Modifier.size(18.dp).align(Alignment.TopEnd).clip(CircleShape)
+                                            .background(Color(0xCC0F172A)).clickable { controller.removeImage(idx) },
+                                        contentAlignment = Alignment.Center,
+                                    ) { Text("×", fontSize = 12.sp, color = Color.White) }
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(6.dp))
 
                     // Input row
@@ -1147,6 +1293,15 @@ fun ChatScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text("快捷", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = StatusSlateBg,
+                            modifier = Modifier.size(46.dp).clickable { imagePicker.launch("image/*") },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("图", fontSize = 14.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                            }
                         }
                         VoiceInputButton { spoken ->
                             val sep = if (controller.inputText.isBlank()) "" else " "
@@ -1169,7 +1324,7 @@ fun ChatScreen(
                                 unfocusedTextColor = TextMain,
                             ),
                         )
-                        val canSubmit = controller.inputText.trim().isNotEmpty() && !controller.sending
+                        val canSubmit = (controller.inputText.trim().isNotEmpty() || controller.pendingImages.isNotEmpty()) && !controller.sending
                         if (controller.isRunning) {
                             OutlinedButton(
                                 onClick = { controller.onSteer() },
@@ -1409,6 +1564,115 @@ fun ChatScreen(
             title = { Text("请核对发送结果") },
             text = { Text(msg) },
             confirmButton = { TextButton(onClick = { controller.showUnlockDialog = null }) { Text("知道了") } },
+        )
+    }
+
+    if (renameDialog) {
+        var renameError by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { renameDialog = false },
+            title = { Text("重命名会话", color = TextMain) },
+            text = {
+                Column {
+                    OutlinedTextField(value = renameInput, onValueChange = { renameInput = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (renameError.isNotEmpty()) Text(renameError, fontSize = 12.sp, color = DangerRed, modifier = Modifier.padding(top = 6.dp))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val err = controller.renameSession(renameInput)
+                        if (err.isEmpty()) {
+                            renameDialog = false
+                            Toast.makeText(context, "已重命名", Toast.LENGTH_SHORT).show()
+                        } else renameError = err
+                    }
+                }) { Text("保存", color = PrimaryBlue) }
+            },
+            dismissButton = { TextButton(onClick = { renameDialog = false }) { Text("取消") } },
+        )
+    }
+
+    if (confirmArchive) {
+        AlertDialog(
+            onDismissRequest = { confirmArchive = false },
+            title = { Text("归档会话？", color = TextMain) },
+            text = { Text("归档后该会话将从当前列表中隐藏，可在电脑端恢复。", color = TextMain) },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val err = controller.archiveSession()
+                        confirmArchive = false
+                        if (err.isEmpty()) {
+                            Toast.makeText(context, "已归档", Toast.LENGTH_SHORT).show()
+                            onBack()
+                        } else Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("归档", color = DangerRed) }
+            },
+            dismissButton = { TextButton(onClick = { confirmArchive = false }) { Text("取消") } },
+        )
+    }
+
+    if (fullSearchOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!fullSearchBusy) fullSearchOpen = false },
+            title = { Text("搜正文（跨会话）", color = TextMain) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = fullSearchQuery, onValueChange = { fullSearchQuery = it },
+                        placeholder = { Text("输入关键词…", fontSize = 12.sp) },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (fullSearchBusy) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("正在搜索电脑上的会话…", fontSize = 12.sp, color = TextMuted)
+                    }
+                    if (fullSearchError.isNotEmpty()) {
+                        Text(fullSearchError, fontSize = 12.sp, color = DangerRed, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Column(modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                        for (hit in fullSearchHits) {
+                            val sid = hit.str("sessionId")
+                            val htitle = hit.str("title").ifEmpty { "未命名会话" }
+                            val snippet = hit.str("snippet")
+                            Column(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    fullSearchOpen = false
+                                    onOpenSession(deviceId, sid, htitle)
+                                }.padding(vertical = 8.dp),
+                            ) {
+                                Text(htitle, fontSize = 13.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, maxLines = 1)
+                                Text(snippet, fontSize = 11.5.sp, color = TextMuted, maxLines = 3)
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = BorderLight)
+                        }
+                        if (!fullSearchBusy && fullSearchQuery.isNotBlank() && fullSearchHits.isEmpty() && fullSearchError.isEmpty()) {
+                            Text("没有找到匹配的会话消息", fontSize = 12.sp, color = TextMuted, modifier = Modifier.padding(vertical = 12.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !fullSearchBusy && fullSearchQuery.isNotBlank(), onClick = {
+                    val q = fullSearchQuery.trim()
+                    fullSearchBusy = true
+                    fullSearchError = ""
+                    fullSearchHits = emptyList()
+                    scope.launch {
+                        try {
+                            fullSearchHits = controller.searchAcrossSessions(q)
+                        } catch (e: Exception) {
+                            fullSearchError = e.message ?: "搜索失败，请确认电脑端已升级到支持版本"
+                        } finally {
+                            fullSearchBusy = false
+                        }
+                    }
+                }) { Text("搜索", color = PrimaryBlue) }
+            },
+            dismissButton = { TextButton(onClick = { fullSearchOpen = false }) { Text("关闭") } },
         )
     }
 }

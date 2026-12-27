@@ -288,6 +288,7 @@ private fun AppNav(container: AppContainer) {
             bridge = container.bridge, deviceId = top.deviceId, sessionId = top.sessionId, title = top.title,
             onBack = { pop() },
             onOpenUsage = { tid -> navigateTo(Screen.Usage(top.deviceId, tid, top.title)) },
+            onOpenSession = { did, sid, t -> navigateTo(Screen.Chat(did, sid, t)) },
         )
         is Screen.Usage -> UsageScreen(
             bridge = container.bridge, deviceId = top.deviceId, threadId = top.threadId, title = top.title,
