@@ -1,7 +1,9 @@
 package com.codex.remote
 
+import android.app.Activity
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -78,6 +80,7 @@ private fun AppNav(container: AppContainer) {
     var statusDialog by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     var checkJob by remember { mutableStateOf<Job?>(null) }
+    var lastRootBackAt by remember { mutableLongStateOf(0L) }
 
     fun triggerUpdateCheck(manual: Boolean) {
         if (checkJob?.isActive == true) return
@@ -128,6 +131,15 @@ private fun AppNav(container: AppContainer) {
     }
 
     BackHandler(enabled = stack.size > 1) { pop() }
+    BackHandler(enabled = stack.size <= 1) {
+        val now = System.currentTimeMillis()
+        if (now - lastRootBackAt < 2000) {
+            (context as? Activity)?.moveTaskToBack(true)
+        } else {
+            lastRootBackAt = now
+            Toast.makeText(context, "再按一次返回桌面（保持登录与连接）", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val top = stack.lastOrNull() ?: Screen.Login
     when (top) {

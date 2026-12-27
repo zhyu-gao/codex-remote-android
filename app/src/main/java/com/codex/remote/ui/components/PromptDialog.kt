@@ -155,7 +155,7 @@ fun PromptDialog(
     Dialog(onDismissRequest = { if (!responding) onDismissLocal() }) {
         Surface(
             shape = RoundedCornerShape(20.dp), color = CardWhite,
-            modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp),
+            modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = 560.dp),
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Text(heading, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (kind == "permissions") WarnAmber else PrimaryBlue)

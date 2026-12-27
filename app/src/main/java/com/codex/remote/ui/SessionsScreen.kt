@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -21,9 +22,13 @@ import com.codex.remote.protocol.arr
 import com.codex.remote.protocol.bool
 import com.codex.remote.protocol.long
 import com.codex.remote.protocol.str
+import com.codex.remote.protocol.strOrNull
 import com.codex.remote.protocol.threadUuidFromSessionId
 import com.codex.remote.ui.components.SwitchAccountDialog
 import com.codex.remote.ui.theme.*
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,8 +42,13 @@ fun SessionsScreen(
 ) {
     val devices by bridge.devices.collectAsStateWithLifecycle()
     val dev = devices.firstOrNull { it.id == deviceId }
+    val scope = rememberCoroutineScope()
     var keyword by remember { mutableStateOf("") }
     var switchTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var newDialogOpen by remember { mutableStateOf(false) }
+    var newText by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
+    var createError by remember { mutableStateOf("") }
 
     val proj = dev?.projects?.firstOrNull { (it as? kotlinx.serialization.json.JsonObject)?.str("id") == projectId }
     val all = (proj?.arr("sessions") ?: emptyList()).filterIsInstance<kotlinx.serialization.json.JsonObject>()
@@ -56,7 +66,12 @@ fun SessionsScreen(
                     }
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
-                actions = { IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) } },
+                actions = {
+                    TextButton(onClick = { if (proj != null) { createError = ""; newDialogOpen = true } }, enabled = proj != null && !creating) {
+                        Text("+ 新会话", fontSize = 13.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                    }
+                    IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
             )
         },
@@ -67,6 +82,11 @@ fun SessionsScreen(
                 value = keyword, onValueChange = { keyword = it },
                 placeholder = { Text("搜索会话标题…", fontSize = 13.sp) },
                 singleLine = true,
+                trailingIcon = {
+                    if (keyword.isNotEmpty()) {
+                        TextButton(onClick = { keyword = "" }) { Text("清除", fontSize = 12.sp) }
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 shape = RoundedCornerShape(12.dp),
             )
@@ -89,11 +109,13 @@ fun SessionsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(title, fontSize = 14.5.sp, color = TextMain, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.height(4.dp))
-                                Row {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(fmtDateTime(s.long("updatedAt")), fontSize = 11.sp, color = TextMuted)
                                     if (s.bool("running") == true) {
                                         Spacer(Modifier.width(8.dp))
-                                        Text("进行中", fontSize = 11.sp, color = SuccessGreen)
+                                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFDCFCE7)) {
+                                            Text("进行中", fontSize = 10.sp, color = Color(0xFF15803D), modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                        }
                                     }
                                 }
                             }
@@ -107,6 +129,70 @@ fun SessionsScreen(
                 }
             }
         }
+    }
+
+    if (newDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!creating) newDialogOpen = false },
+            title = { Text("新建会话") },
+            text = {
+                Column {
+                    Text("项目：${proj?.str("name")?.ifEmpty { projectName } ?: projectName}", fontSize = 12.sp, color = TextMuted)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = newText,
+                        onValueChange = { newText = it },
+                        placeholder = { Text("输入第一条指令，发送后立即开始…", fontSize = 13.sp) },
+                        enabled = !creating,
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (createError.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(createError, fontSize = 12.sp, color = DangerRed)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !creating && newText.isNotBlank() && proj != null,
+                    onClick = {
+                        val text = newText.trim()
+                        val pid = proj?.str("id").orEmpty()
+                        if (text.isEmpty() || pid.isEmpty() || creating) return@TextButton
+                        creating = true
+                        createError = ""
+                        scope.launch {
+                            try {
+                                val res = bridge.rawCommand(
+                                    deviceId = deviceId, projectId = pid,
+                                    action = "createSession",
+                                    fields = buildJsonObject { put("text", text) },
+                                    timeoutMs = 25_000,
+                                ).await()
+                                creating = false
+                                val sid = res.strOrNull("sessionId")
+                                if (!sid.isNullOrEmpty()) {
+                                    newDialogOpen = false
+                                    newText = ""
+                                    bridge.refresh()
+                                    onOpenSession(sid, text.take(24))
+                                } else {
+                                    createError = "创建结果未返回会话编号，请关闭后刷新会话列表核对是否已创建"
+                                }
+                            } catch (e: Exception) {
+                                creating = false
+                                createError = (e.message ?: "创建失败") + "（未确认创建结果，请稍后刷新列表查看是否已创建，避免重复提交）"
+                            }
+                        }
+                    },
+                ) { Text(if (creating) "创建中…" else "创建并开始", color = PrimaryBlue) }
+            },
+            dismissButton = {
+                TextButton(enabled = !creating, onClick = { newDialogOpen = false }) { Text("取消") }
+            },
+        )
     }
 
     val st = switchTarget

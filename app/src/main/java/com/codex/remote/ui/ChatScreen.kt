@@ -1,5 +1,7 @@
 package com.codex.remote.ui
 
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,6 +35,7 @@ import com.codex.remote.ui.components.RemoteBase64Image
 import com.codex.remote.ui.components.SwitchAccountDialog
 import com.codex.remote.ui.theme.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.*
 
 data class ChatMsgUi(
@@ -42,6 +46,7 @@ data class ChatMsgUi(
     val content: String,
     val imageIds: List<String>,
     val imageUrls: List<String>,
+    val pending: Boolean = false,
 )
 
 private fun formatPromptNotice(w: String?): String = w ?: ""
@@ -51,7 +56,13 @@ class ChatController(
     val deviceId: String,
     val sessionId: String,
     initialTitle: String,
+    private val appContext: Context,
 ) {
+    private data class OptimisticItem(val localId: String, val text: String, val baseCount: Int)
+    private val optimisticItems = mutableStateListOf<OptimisticItem>()
+    private val confirmedOptimisticIds = HashSet<String>()
+    private val draftPrefs = appContext.getSharedPreferences("codex_remote_drafts", Context.MODE_PRIVATE)
+    private val draftKey = "draft_" + deviceId + "_" + sessionId
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val buffer = SessionBuffer()
     private val reqMetas = HashMap<String, RequestMeta>()
@@ -71,7 +82,13 @@ class ChatController(
     val messages = mutableStateListOf<ChatMsgUi>()
     private val imageCache = mutableStateMapOf<String, String>()
     var streamText by mutableStateOf("")
-    var inputText by mutableStateOf("")
+    var inputText by mutableStateOf(draftPrefs.getString(draftKey, "") ?: "")
+        private set
+
+    fun onInputChange(value: String) {
+        inputText = value
+        draftPrefs.edit().putString(draftKey, value).apply()
+    }
     var sending by mutableStateOf(false)
     var sendStatus by mutableStateOf("")
     var isRunning by mutableStateOf(false)
@@ -147,7 +164,6 @@ class ChatController(
             "agent.stream" -> {
                 if (msg.strOrNull("deviceId") == deviceId && msg.strOrNull("sessionId") == sessionId) {
                     streamText = msg.str("text").ifEmpty { msg.str("activity") }
-                    if (streamText.isNotEmpty()) scrollTick++
                 }
             }
             "server.session" -> {
@@ -277,9 +293,22 @@ class ChatController(
 
     private fun renderBuffer(initial: Boolean) {
         val raw = buffer.detail?.arr("messages") ?: emptyList()
-        val prevCount = messages.size
         val prevUrls = HashMap<String, List<String>>()
         for (m in messages) if (m.imageUrls.isNotEmpty()) prevUrls[m.id] = m.imageUrls
+
+        // Reconcile optimistic bubbles once the server copy is present.
+        for (opt in optimisticItems.toList()) {
+            val startIdx = (opt.baseCount - 2).coerceAtLeast(0).coerceAtMost(raw.size)
+            val foundOnServer = raw.subList(startIdx, raw.size).any { el ->
+                val m = el as? JsonObject
+                m != null && m.str("role") == "user" && m.str("content").trim() == opt.text.trim()
+            }
+            if (foundOnServer) {
+                optimisticItems.remove(opt)
+                confirmedOptimisticIds.remove(opt.localId)
+            }
+        }
+
         val nextList = ArrayList<ChatMsgUi>()
         raw.forEachIndexed { i, el ->
             val m = el as? JsonObject ?: return@forEachIndexed
@@ -300,13 +329,22 @@ class ChatController(
                 )
             )
         }
+        for (opt in optimisticItems) {
+            nextList.add(
+                ChatMsgUi(
+                    id = opt.localId, role = "user", isUser = true, author = "你",
+                    content = opt.text, imageIds = emptyList(), imageUrls = emptyList(),
+                    pending = opt.localId !in confirmedOptimisticIds,
+                )
+            )
+        }
         messages.clear()
         messages.addAll(nextList)
         nextCursor = buffer.nextCursor
         loadingOlder = false
         updateLatestPrompt(raw)
         loadMessageImages(raw)
-        if (initial || prevCount != messages.size) scrollTick++
+        if (initial) scrollTick++
         maybeAutoShowPrompt()
     }
 
@@ -434,7 +472,6 @@ class ChatController(
                 syncLatest()
             }
             currentTurnId = nextTurnId
-            if (nowRunning || filtered.isNotEmpty()) scrollTick++
         } catch (e: Exception) {
             if (!closed) promptNotice = e.message ?: ""
         } finally {
@@ -453,6 +490,11 @@ class ChatController(
         val text = inputText.trim()
         if (text.isEmpty() || sending) return
         if (!bridge.connected.value) { sendStatus = "连接未就绪，请稍候"; return }
+        val optId = "local-opt-" + System.currentTimeMillis() + "-" + optimisticItems.size
+        optimisticItems.add(OptimisticItem(localId = optId, text = text, baseCount = messages.size))
+        onInputChange("")
+        renderBuffer(false)
+        scrollTick++
         sending = true
         sendStatus = "发送中…"
         val fields = buildJsonObject {
@@ -467,7 +509,8 @@ class ChatController(
                 call.await()
                 if (closed) return@launch
                 sending = false
-                inputText = ""
+                confirmedOptimisticIds.add(optId)
+                renderBuffer(false)
                 sendStatus = "Codex 已接收"
                 delay(900)
                 syncLatest()
@@ -475,12 +518,20 @@ class ChatController(
             } catch (e: Exception) {
                 if (closed) return@launch
                 sendStatus = "未确认结果，正在核对电脑回执…"
-                verifyReceipt(call.id, 0, e.message ?: "发送失败")
+                verifyReceipt(call.id, 0, e.message ?: "发送失败", optId)
             }
         }
     }
 
-    private fun verifyReceipt(receiptId: String, attempt: Int, fallback: String) {
+    private fun markOptimisticFailed(optId: String) {
+        val item = optimisticItems.firstOrNull { it.localId == optId } ?: return
+        optimisticItems.remove(item)
+        confirmedOptimisticIds.remove(optId)
+        renderBuffer(false)
+        if (inputText.isBlank()) onInputChange(item.text)
+    }
+
+    private fun verifyReceipt(receiptId: String, attempt: Int, fallback: String, optId: String? = null) {
         if (closed) return
         scope.launch {
             try {
@@ -488,27 +539,30 @@ class ChatController(
                 when (status.strOrNull("state")) {
                     "accepted" -> {
                         sending = false
-                        inputText = ""
+                        onInputChange("")
+                        if (optId != null) confirmedOptimisticIds.add(optId)
+                        renderBuffer(false)
                         sendStatus = "已确认电脑接收"
                         delay(700)
                         syncLatest()
                     }
                     "working" -> {
-                        if (attempt < 4) { delay(2500); verifyReceipt(receiptId, attempt + 1, fallback) }
-                        else askUnlockSend("未找到明确回执，请先核对会话最新记录，确认未发送成功后再重试（避免重复执行）。")
+                        if (attempt < 4) { delay(2500); verifyReceipt(receiptId, attempt + 1, fallback, optId) }
+                        else askUnlockSend("未找到明确回执，请先核对会话最新记录，确认未发送成功后再重试（避免重复执行）。", optId)
                     }
-                    else -> askUnlockSend("未找到明确回执，请核对会话记录后决定是否重发。")
+                    else -> askUnlockSend("未找到明确回执，请核对会话记录后决定是否重发。", optId)
                 }
             } catch (e: Exception) {
-                if (attempt < 2) { delay(2500); verifyReceipt(receiptId, attempt + 1, fallback) }
-                else askUnlockSend(fallback.ifEmpty { "发送结果未知，请先查看会话记录核对是否已发送。" })
+                if (attempt < 2) { delay(2500); verifyReceipt(receiptId, attempt + 1, fallback, optId) }
+                else askUnlockSend(fallback.ifEmpty { "发送结果未知，请先查看会话记录核对是否已发送。" }, optId)
             }
         }
     }
 
-    private fun askUnlockSend(content: String) {
+    private fun askUnlockSend(content: String, optId: String? = null) {
         sending = false
         sendStatus = "待核对"
+        if (optId != null) markOptimisticFailed(optId)
         showUnlockDialog = content
     }
 
@@ -587,7 +641,9 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenUsage: (threadUuid: String) -> Unit,
 ) {
-    val controller = remember(deviceId, sessionId) { ChatController(bridge, deviceId, sessionId, title) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val controller = remember(deviceId, sessionId) { ChatController(bridge, deviceId, sessionId, title, context.applicationContext) }
     DisposableEffect(deviceId, sessionId) {
         controller.start()
         onDispose { controller.dispose() }
@@ -596,10 +652,27 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
 
+    val isNearBottom: Boolean = run {
+        val info = listState.layoutInfo
+        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+        info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 3
+    }
+
     LaunchedEffect(controller.scrollTick) {
-        val count = controller.messages.size
+        val count = listState.layoutInfo.totalItemsCount
         if (count > 0) {
-            try { listState.animateScrollToItem(count) } catch (_: Exception) {}
+            try { listState.scrollToItem(count - 1) } catch (_: Exception) {}
+        }
+    }
+
+    LaunchedEffect(isNearBottom) {
+        snapshotFlow { Pair(controller.messages.size, controller.streamText.length) }.collect {
+            if (isNearBottom) {
+                val count = listState.layoutInfo.totalItemsCount
+                if (count > 0) {
+                    try { listState.scrollToItem(count - 1) } catch (_: Exception) {}
+                }
+            }
         }
     }
 
@@ -740,7 +813,7 @@ fun ChatScreen(
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = controller.inputText,
-                            onValueChange = { controller.inputText = it },
+                            onValueChange = { controller.onInputChange(it) },
                             placeholder = { Text("继续对话", fontSize = 14.sp) },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 160.dp),
                             shape = RoundedCornerShape(22.dp),
@@ -759,9 +832,10 @@ fun ChatScreen(
         },
         containerColor = BgLight,
     ) { inner ->
+        Box(modifier = Modifier.fillMaxSize().padding(inner)) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(inner),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -788,7 +862,7 @@ fun ChatScreen(
             items(count = controller.messages.size, key = { controller.messages[it].id }) { idx ->
                 val m = controller.messages[idx]
                 if (m.isUser) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                         Surface(
                             color = BubbleUser, shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(0.88f),
@@ -797,6 +871,15 @@ fun ChatScreen(
                                 MarkdownText(m.content, isUser = true)
                                 MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
                             }
+                        }
+                        if (m.pending) {
+                            Text("发送中…", fontSize = 10.5.sp, color = WarnAmber, modifier = Modifier.padding(end = 4.dp, top = 2.dp))
+                        } else {
+                            TextButton(
+                                onClick = { clipboard.setText(AnnotatedString(m.content)); Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show() },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                modifier = Modifier.height(24.dp),
+                            ) { Text("复制", fontSize = 10.5.sp, color = TextMuted) }
                         }
                     }
                 } else {
@@ -808,7 +891,7 @@ fun ChatScreen(
                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(m.author, fontSize = 11.5.sp, color = TextMuted, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { clipboard.setText(AnnotatedString(m.content)) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) {
+                                TextButton(onClick = { clipboard.setText(AnnotatedString(m.content)); Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show() }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) {
                                     Text("复制", fontSize = 11.sp, color = TextMuted)
                                 }
                             }
@@ -830,6 +913,22 @@ fun ChatScreen(
                     }
                 }
             }
+        }
+
+        if (!isNearBottom) {
+            Surface(
+                shape = RoundedCornerShape(99.dp), color = CardWhite, shadowElevation = 6.dp,
+                border = androidx.compose.foundation.BorderStroke(1.dp, BorderLight),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 12.dp).clickable {
+                    scope.launch {
+                        val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                        try { listState.animateScrollToItem(last) } catch (_: Exception) {}
+                    }
+                },
+            ) {
+                Text("↓ 回到底部", fontSize = 12.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+        }
         }
     }
 

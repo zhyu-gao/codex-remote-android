@@ -28,6 +28,8 @@ import com.codex.remote.protocol.bool
 import com.codex.remote.protocol.long
 import com.codex.remote.protocol.str
 import com.codex.remote.protocol.strOrNull
+import com.codex.remote.protocol.threadUuidFromSessionId
+import com.codex.remote.ui.components.SwitchAccountDialog
 import com.codex.remote.ui.theme.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -49,6 +51,7 @@ fun DevicesScreen(
     val connected by bridge.connected.collectAsStateWithLifecycle()
     var username by remember { mutableStateOf("") }
     var confirmLogout by remember { mutableStateOf(false) }
+    var quickSwitch by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
     LaunchedEffect(Unit) {
         bridge.start()
@@ -103,6 +106,7 @@ fun DevicesScreen(
                     onOpenProject = { pid, pname -> onOpenProject(d.id, pid, pname) },
                     onOpenSession = { sid, title -> onOpenSession(d.id, sid, title) },
                     onOpenUsage = { onOpenUsage(d.id, "", "服务用量") },
+                    onQuickSwitch = { threadId, title -> quickSwitch = Triple(d.id, threadId, title) },
                 )
             }
 
@@ -116,7 +120,24 @@ fun DevicesScreen(
                     }
                 }
             }
+
+            item {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val ver = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
+                if (ver.isNotEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        Text("Codex Remote v$ver", fontSize = 11.sp, color = TextMuted)
+                    }
+                }
+            }
         }
+    }
+
+    quickSwitch?.let { qs ->
+        SwitchAccountDialog(
+            bridge = bridge, deviceId = qs.first, threadId = qs.second, sessionTitle = qs.third,
+            onDismiss = { quickSwitch = null },
+        )
     }
 
     if (confirmLogout) {
@@ -145,7 +166,23 @@ private fun DeviceCard(
     onOpenProject: (String, String) -> Unit,
     onOpenSession: (String, String) -> Unit,
     onOpenUsage: () -> Unit,
+    onQuickSwitch: (threadId: String, title: String) -> Unit,
 ) {
+    var tab by remember(device.id) { mutableIntStateOf(0) }
+    val sessionProjectNames = remember(device.projects) {
+        val map = HashMap<String, String>()
+        for (pEl in device.projects) {
+            val p = pEl as? JsonObject ?: continue
+            val pname = p.str("name")
+            for (sEl in p.arr("sessions") ?: emptyList()) {
+                val s = sEl as? JsonObject ?: continue
+                val sid = s.str("id")
+                if (sid.isNotEmpty() && !map.containsKey(sid)) map[sid] = pname
+            }
+        }
+        map
+    }
+
     Surface(
         shape = RoundedCornerShape(16.dp), color = CardWhite,
         shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth(),
@@ -181,50 +218,87 @@ private fun DeviceCard(
                 return@Column
             }
 
-            if (device.projects.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Text("项目（${device.projects.size}）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = TextMuted)
-                Spacer(Modifier.height(4.dp))
-                for (p in device.projects) {
-                    val pid = p.str("id")
-                    val pname = p.str("name").ifEmpty { "未分组项目" }
-                    val count = p.arr("sessions")?.size ?: 0
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenProject(pid, pname) }.padding(vertical = 9.dp, horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Filled.Home, contentDescription = null, tint = PrimaryBlue, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text(pname, fontSize = 14.sp, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("$count", fontSize = 12.sp, color = TextMuted)
-                        Text("  ›", fontSize = 16.sp, color = TextMuted)
-                    }
-                }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    label = { Text("最近会话（${device.recent.size}）", fontSize = 12.sp) },
+                )
+                FilterChip(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    label = { Text("项目（${device.projects.size}）", fontSize = 12.sp) },
+                )
             }
 
-            if (device.recent.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Text("最近会话", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = TextMuted)
-                Spacer(Modifier.height(4.dp))
+            if (tab == 0) {
+                if (device.recent.isEmpty()) {
+                    Text("暂无最近会话（或正在同步…）", fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp))
+                }
                 for (s in device.recent.take(20)) {
                     val sid = s.str("id")
                     val title = s.str("title").ifEmpty { "未命名会话" }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenSession(sid, title) }.padding(vertical = 9.dp, horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(title, fontSize = 14.sp, color = TextMain, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.height(2.dp))
-                            Row {
-                                Text(fmtDateTime(s.long("updatedAt")), fontSize = 11.sp, color = TextMuted)
-                                if (s.bool("running") == true) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("进行中", fontSize = 11.sp, color = SuccessGreen, fontWeight = FontWeight.Medium)
+                    val projName = sessionProjectNames[sid].orEmpty()
+                    val timeText = fmtDateTime(s.long("updatedAt"))
+                    val subText = (if (projName.isNotBlank()) "$projName · " else "") + timeText
+                    val tid = threadUuidFromSessionId(sid)
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { onOpenSession(sid, title) }.padding(vertical = 9.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(title, fontSize = 14.sp, color = TextMain, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.height(3.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(subText, fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    if (s.bool("running") == true) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFDCFCE7)) {
+                                            Text("进行中", fontSize = 10.sp, color = Color(0xFF15803D), modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                        }
+                                    }
                                 }
                             }
+                            if (tid != null && device.accountBridge) {
+                                TextButton(onClick = { onQuickSwitch(tid, title) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                    Text("切号", fontSize = 12.5.sp, color = PrimaryBlue)
+                                }
+                            } else {
+                                Text("›", fontSize = 18.sp, color = TextMuted, modifier = Modifier.padding(start = 6.dp))
+                            }
                         }
-                        Text("›", fontSize = 18.sp, color = TextMuted)
+                        HorizontalDivider(thickness = 0.5.dp, color = BorderLight)
+                    }
+                }
+            } else {
+                if (device.projects.isEmpty()) {
+                    Text("暂无项目（或正在同步…）", fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp))
+                }
+                for (p in device.projects) {
+                    val pid = p.str("id")
+                    val pname = p.str("name").ifEmpty { "未分组项目" }
+                    val sessList = p.arr("sessions") ?: emptyList()
+                    val runningCount = sessList.count { (it as? JsonObject)?.bool("running") == true }
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { onOpenProject(pid, pname) }.padding(vertical = 10.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Home, contentDescription = null, tint = PrimaryBlue, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(pname, fontSize = 14.sp, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (runningCount > 0) {
+                                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFDCFCE7)) {
+                                    Text("${runningCount} 进行中", fontSize = 10.sp, color = Color(0xFF15803D), modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text("${sessList.size}", fontSize = 12.sp, color = TextMuted)
+                            Text("  ›", fontSize = 16.sp, color = TextMuted)
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = BorderLight)
                     }
                 }
             }
