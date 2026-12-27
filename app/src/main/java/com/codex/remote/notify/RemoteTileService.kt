@@ -13,7 +13,7 @@ import com.codex.remote.widget.RemoteWidget
 class RemoteTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
-        updateTile()
+        update(this)
     }
 
     override fun onClick() {
@@ -36,7 +36,7 @@ class RemoteTileService : TileService() {
                 val tile = service?.qsTile
                 if (tile != null) {
                     tile.state = if (pending > 0) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-                    tile.title = "Codex Remote"
+                    tile.text = "Codex Remote"
                     tile.subtitle = when {
                         pending > 0 -> "待你处理 $pending 项"
                         running.isNotEmpty() -> "运行中：$running"

@@ -37,7 +37,7 @@ class RemoteWidget : AppWidgetProvider() {
             try {
                 val ids = AppWidgetManager.getInstance(context)
                     .getAppWidgetIds(ComponentName(context, RemoteWidget::class.java))
-                if (ids.isNotEmpty()) onUpdate(context, AppWidgetManager.getInstance(context), ids)
+                if (ids.isNotEmpty()) RemoteWidget().onUpdate(context, AppWidgetManager.getInstance(context), ids)
             } catch (_: Exception) {}
         }
     }

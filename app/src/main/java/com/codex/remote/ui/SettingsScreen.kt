@@ -135,8 +135,8 @@ fun SettingsScreen(
                         subtitle = "切回 App 时需指纹 / 面容解锁，1 分钟内免重复验证",
                         checked = lock,
                         onCheckedChange = {
-                            if (it && !androidx.biometric.BiometricManager.from(context)
-                                    .canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS) {
+                            if (it && androidx.biometric.BiometricManager.from(context)
+                                    .canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK) != androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS) {
                                 status = "当前设备未录入指纹或面容，无法开启应用锁"
                             } else {
                                 lock = it

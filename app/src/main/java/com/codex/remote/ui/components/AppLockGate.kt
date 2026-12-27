@@ -47,7 +47,7 @@ fun AppLockGate(settings: SettingsRepo, onUnlocked: () -> Unit) {
         try {
             val executor = ContextCompat.getMainExecutor(context)
             val prompt = BiometricPrompt(activity, executor, object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationInfo) {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     settings.lastUnlockAt = System.currentTimeMillis()
                     onUnlocked()
                 }

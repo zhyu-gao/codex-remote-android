@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -43,6 +44,7 @@ import com.codex.remote.protocol.long
 import com.codex.remote.protocol.str
 import com.codex.remote.protocol.strOrNull
 import com.codex.remote.protocol.threadUuidFromSessionId
+import com.codex.remote.settings.SettingsRepo
 import com.codex.remote.ui.components.SwitchAccountDialog
 import com.codex.remote.ui.theme.*
 import kotlinx.coroutines.delay
