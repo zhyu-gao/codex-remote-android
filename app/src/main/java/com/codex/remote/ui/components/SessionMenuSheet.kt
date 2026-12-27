@@ -238,7 +238,7 @@ private fun ChoiceChip(
 }
 
 private fun JsonObject.str(key: String): String =
-    (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull ?: ""
+    (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
 
 private fun JsonObject.strOrNull(key: String): String? =
-    (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+    (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.content
