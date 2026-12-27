@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +28,7 @@ import com.codex.remote.protocol.strOrNull
 import com.codex.remote.protocol.threadUuidFromSessionId
 import com.codex.remote.ui.components.SwitchAccountDialog
 import com.codex.remote.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -50,12 +52,16 @@ fun SessionsScreen(
     var newText by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf("") }
+    var refreshing by remember { mutableStateOf(false) }
 
     val proj = dev?.projects?.firstOrNull { (it as? kotlinx.serialization.json.JsonObject)?.str("id") == projectId }
     val all = (proj?.arr("sessions") ?: emptyList()).filterIsInstance<kotlinx.serialization.json.JsonObject>()
     val rows = all
         .filter { keyword.isBlank() || it.str("title").contains(keyword.trim(), ignoreCase = true) }
-        .sortedByDescending { it.long("updatedAt") ?: 0L }
+        .sortedWith(
+            compareByDescending<kotlinx.serialization.json.JsonObject> { it.bool("running") == true }
+                .thenByDescending { it.long("updatedAt") ?: 0L }
+        )
 
     Scaffold(
         topBar = {
@@ -101,6 +107,15 @@ fun SessionsScreen(
                     cursorColor = PrimaryBlue,
                 ),
             )
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true
+                    bridge.refresh()
+                    scope.launch { delay(900); refreshing = false }
+                },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             if (rows.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                     Text(if (keyword.isBlank()) "当前暂无会话（或正在同步…）" else "没有匹配的会话", color = TextMuted, fontSize = 14.sp)
@@ -138,6 +153,7 @@ fun SessionsScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

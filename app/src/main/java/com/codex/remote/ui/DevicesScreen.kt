@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +42,7 @@ import com.codex.remote.protocol.strOrNull
 import com.codex.remote.protocol.threadUuidFromSessionId
 import com.codex.remote.ui.components.SwitchAccountDialog
 import com.codex.remote.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 
@@ -65,6 +67,7 @@ fun DevicesScreen(
     var confirmLogout by remember { mutableStateOf(false) }
     var quickSwitch by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var selectedId by remember { mutableStateOf(prefs.getString("selected_device_id", "").orEmpty()) }
+    var refreshing by remember { mutableStateOf(false) }
     var notifEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -125,11 +128,20 @@ fun DevicesScreen(
         },
         containerColor = BgLight,
     ) { inner ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(inner).padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(vertical = 12.dp),
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true
+                bridge.refresh()
+                scope.launch { delay(900); refreshing = false }
+            },
+            modifier = Modifier.fillMaxSize().padding(inner),
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(vertical = 12.dp),
+            ) {
             if (!notifEnabled) {
                 item(key = "notif-banner") {
                     NotificationBanner(onEnable = onEnableNotifications)
@@ -192,6 +204,7 @@ fun DevicesScreen(
                         Text("Codex Remote v$ver", fontSize = 11.sp, color = TextMuted)
                     }
                 }
+            }
             }
         }
     }
@@ -416,7 +429,13 @@ private fun DeviceContentCard(
                 if (device.recent.isEmpty()) {
                     Text("暂无最近会话（或正在同步…）", fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp))
                 }
-                for (s in device.recent.take(20)) {
+                val recentSorted = remember(device.recent) {
+                    device.recent.sortedWith(
+                        compareByDescending<JsonObject> { it.bool("running") == true }
+                            .thenByDescending { it.long("updatedAt") ?: 0L }
+                    )
+                }
+                for (s in recentSorted.take(20)) {
                     val sid = s.str("id")
                     val title = s.str("title").ifEmpty { "未命名会话" }
                     val projName = sessionProjectNames[sid].orEmpty()

@@ -5,9 +5,11 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +98,7 @@ class ChatController(
     var sending by mutableStateOf(false)
     var sendStatus by mutableStateOf("")
     var isRunning by mutableStateOf(false)
+    var queued by mutableStateOf<List<JsonObject>>(emptyList())
     var models by mutableStateOf<List<JsonObject>>(emptyList())
     var selectedModelId by mutableStateOf("")
     var efforts by mutableStateOf<List<String>>(emptyList())
@@ -467,6 +471,7 @@ class ChatController(
             val wasRunning = isRunning
             val nowRunning = result.bool("running") ?: (buffer.detail?.bool("running") == true)
             isRunning = nowRunning
+            queued = result.arr("queued")?.mapNotNull { it as? JsonObject } ?: emptyList()
             val nextTurnId = result.str("turnId")
             if ((nowRunning || (wasRunning && !nowRunning)) && System.currentTimeMillis() - lastSyncAt > 3500) {
                 syncLatest()
@@ -492,6 +497,7 @@ class ChatController(
     fun onSend() {
         val text = inputText.trim()
         if (text.isEmpty() || sending) return
+        if (isRunning) { onQueue(); return }
         if (!bridge.connected.value) { sendStatus = "连接未就绪，请稍候"; return }
         val optId = "local-opt-" + System.currentTimeMillis() + "-" + optimisticItems.size
         optimisticItems.add(OptimisticItem(localId = optId, text = text, baseCount = messages.size))
@@ -522,6 +528,97 @@ class ChatController(
                 if (closed) return@launch
                 sendStatus = "未确认结果，正在核对电脑回执…"
                 verifyReceipt(call.id, 0, e.message ?: "发送失败", optId)
+            }
+        }
+    }
+
+    /** Adds the typed message to Codex's follow-up queue (sent after the current turn ends). */
+    fun onQueue() {
+        val text = inputText.trim()
+        if (text.isEmpty() || sending) return
+        if (!bridge.connected.value) { sendStatus = "连接未就绪，请稍候"; return }
+        val tid = currentTurnId
+        if (tid.isEmpty()) {
+            sendStatus = "等待运行状态同步，请稍后重试"
+            scope.launch { pollControls() }
+            return
+        }
+        sending = true
+        sendStatus = "正在加入排队…"
+        val fields = buildJsonObject { put("turnId", tid); put("text", text) }
+        val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "queueMessage", fields = fields, timeoutMs = 25_000)
+        scope.launch {
+            try {
+                call.await()
+                if (closed) return@launch
+                sending = false
+                onInputChange("")
+                sendStatus = "已加入排队，将在当前任务结束后发送"
+                delay(400)
+                pollControls()
+                delay(1500)
+                if (sendStatus.startsWith("已加入排队")) sendStatus = ""
+            } catch (e: Exception) {
+                if (closed) return@launch
+                sending = false
+                sendStatus = "排队未确认：" + (e.message ?: "请稍后重试")
+                pollControls()
+            }
+        }
+    }
+
+    /** Steers the running turn immediately with the typed message. */
+    fun onSteer() {
+        val text = inputText.trim()
+        if (text.isEmpty() || sending) return
+        if (!bridge.connected.value) { sendStatus = "连接未就绪，请稍候"; return }
+        val tid = currentTurnId
+        if (tid.isEmpty()) {
+            sendStatus = "等待运行状态同步，请稍后重试"
+            scope.launch { pollControls() }
+            return
+        }
+        sending = true
+        sendStatus = "正在插入当前任务…"
+        val fields = buildJsonObject { put("turnId", tid); put("text", text) }
+        val call = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "steerMessage", fields = fields, timeoutMs = 25_000)
+        scope.launch {
+            try {
+                call.await()
+                if (closed) return@launch
+                sending = false
+                onInputChange("")
+                sendStatus = "已插入当前任务"
+                delay(800)
+                syncLatest()
+                pollControls()
+            } catch (e: Exception) {
+                if (closed) return@launch
+                sending = false
+                sendStatus = "插入未确认：" + (e.message ?: "请稍后重试")
+                pollControls()
+            }
+        }
+    }
+
+    fun onRemoveQueued(queueId: String) {
+        if (queueId.isEmpty()) return
+        scope.launch {
+            try {
+                val fields = buildJsonObject {
+                    put("queueId", queueId)
+                    if (currentTurnId.isNotEmpty()) put("turnId", currentTurnId)
+                }
+                bridge.rawCommand(deviceId, instanceId(), sessionId, action = "removeQueued", fields = fields, timeoutMs = 20_000).await()
+                if (closed) return@launch
+                queued = queued.filter { it.str("id") != queueId }
+                sendStatus = "已移除排队消息"
+                delay(600)
+                pollControls()
+            } catch (e: Exception) {
+                if (closed) return@launch
+                sendStatus = "移除失败：" + (e.message ?: "请重试")
+                pollControls()
             }
         }
     }
@@ -660,11 +757,32 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
 
     val isNearBottom: Boolean = run {
         val info = listState.layoutInfo
         val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
         info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 3
+    }
+
+    // Scrolling through history hides the keyboard (common chat habit).
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) focusManager.clearFocus()
+    }
+
+    var unreadWhileAway by remember { mutableIntStateOf(0) }
+    var prevLastMsgId by remember { mutableStateOf<String?>(null) }
+    var prevMsgCount by remember { mutableIntStateOf(0) }
+    val lastMsgId = controller.messages.lastOrNull()?.id
+    LaunchedEffect(lastMsgId, controller.messages.size, isNearBottom) {
+        if (isNearBottom) {
+            unreadWhileAway = 0
+        } else if (prevLastMsgId != null && lastMsgId != null && lastMsgId != prevLastMsgId) {
+            val delta = controller.messages.size - prevMsgCount
+            if (delta in 1..3) unreadWhileAway += delta
+        }
+        prevLastMsgId = lastMsgId
+        prevMsgCount = controller.messages.size
     }
 
     LaunchedEffect(controller.scrollTick) {
@@ -701,7 +819,11 @@ fun ChatScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
                                 Box(Modifier.size(6.dp).background(if (controller.online) SuccessGreen else Color(0xFF94A3B8), CircleShape))
                                 Spacer(Modifier.width(5.dp))
-                                Text(if (controller.online) "在线 · 仅本会话后续请求生效" else "电脑离线或连接中…", fontSize = 11.sp, color = if (controller.online) SuccessGreen else TextMuted)
+                                val devName = bridge.getDevice(deviceId)?.name ?: ""
+                                val statusText = if (controller.online) {
+                                    listOf(devName, "在线", "仅本会话生效").filter { it.isNotEmpty() }.joinToString(" · ")
+                                } else "电脑离线或连接中…"
+                                Text(statusText, fontSize = 11.sp, color = if (controller.online) SuccessGreen else TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     },
@@ -850,14 +972,41 @@ fun ChatScreen(
                         }
                     }
 
+                    if (controller.queued.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("排队中", fontSize = 10.5.sp, color = WarnAmber, fontWeight = FontWeight.Medium)
+                            for (q in controller.queued) {
+                                val qid = q.str("id")
+                                val qtext = q.str("text").ifEmpty { "附件" }
+                                Surface(
+                                    shape = RoundedCornerShape(99.dp),
+                                    color = Color(0xFFFFF7ED),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFED7AA)),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 9.dp, end = 2.dp, top = 1.dp, bottom = 1.dp)) {
+                                        Text(qtext, fontSize = 11.5.sp, color = Color(0xFF9A3412), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp))
+                                        Text(
+                                            "×", fontSize = 14.sp, color = Color(0xFFB45309), fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.clickable { controller.onRemoveQueued(qid) }.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(6.dp))
 
                     // Input row
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = controller.inputText,
                             onValueChange = { controller.onInputChange(it) },
-                            placeholder = { Text("继续对话…", fontSize = 14.sp, color = Color(0xFF94A3B8)) },
+                            placeholder = { Text(if (controller.isRunning) "追加消息：排队或插入" else "继续对话…", fontSize = 14.sp, color = Color(0xFF94A3B8)) },
                             modifier = Modifier.weight(1f).heightIn(min = 46.dp, max = 150.dp),
                             shape = RoundedCornerShape(23.dp),
                             maxLines = 5,
@@ -871,19 +1020,48 @@ fun ChatScreen(
                                 unfocusedTextColor = TextMain,
                             ),
                         )
-                        Button(
-                            onClick = { controller.onSend() },
-                            enabled = controller.inputText.trim().isNotEmpty() && !controller.sending,
-                            shape = RoundedCornerShape(23.dp),
-                            contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier.size(46.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = PrimaryBlue,
-                                contentColor = Color.White,
-                                disabledContainerColor = Color(0xFFE2E8F0),
-                                disabledContentColor = Color(0xFF94A3B8),
-                            ),
-                        ) { Icon(Icons.Filled.Send, contentDescription = "发送", modifier = Modifier.size(19.dp)) }
+                        val canSubmit = controller.inputText.trim().isNotEmpty() && !controller.sending
+                        if (controller.isRunning) {
+                            OutlinedButton(
+                                onClick = { controller.onSteer() },
+                                enabled = canSubmit,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(46.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, if (canSubmit) PrimaryBlue else Color(0xFFE2E8F0)),
+                            ) {
+                                Text("插入", fontSize = 12.5.sp, color = if (canSubmit) PrimaryBlue else Color(0xFF94A3B8), fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = { controller.onQueue() },
+                                enabled = canSubmit,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(46.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryBlue,
+                                    contentColor = Color.White,
+                                    disabledContainerColor = Color(0xFFE2E8F0),
+                                    disabledContentColor = Color(0xFF94A3B8),
+                                ),
+                            ) {
+                                Text(if (controller.sending) "…" else "排队", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        } else {
+                            Button(
+                                onClick = { controller.onSend() },
+                                enabled = canSubmit,
+                                shape = RoundedCornerShape(23.dp),
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(46.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PrimaryBlue,
+                                    contentColor = Color.White,
+                                    disabledContainerColor = Color(0xFFE2E8F0),
+                                    disabledContentColor = Color(0xFF94A3B8),
+                                ),
+                            ) { Icon(Icons.Filled.Send, contentDescription = "发送", modifier = Modifier.size(19.dp)) }
+                        }
                     }
                 }
             }
@@ -1005,7 +1183,11 @@ fun ChatScreen(
                     }
                 },
             ) {
-                Text("↓ 回到底部", fontSize = 12.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                Text(
+                    if (unreadWhileAway > 0) "↓ 新消息（$unreadWhileAway）" else "↓ 回到底部",
+                    fontSize = 12.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
         }
         }
