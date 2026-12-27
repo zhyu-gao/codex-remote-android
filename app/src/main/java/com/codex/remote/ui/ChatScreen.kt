@@ -82,6 +82,7 @@ class ChatController(
     var access by mutableStateOf("full")
     var promptNotice by mutableStateOf("")
     var prompts by mutableStateOf<List<JsonObject>>(emptyList())
+    var latestPrompt by mutableStateOf<JsonObject?>(null)
     var currentTurnId by mutableStateOf("")
     var promptModalPrompt by mutableStateOf<JsonObject?>(null)
     var showUnlockDialog by mutableStateOf<String?>(null)
@@ -118,7 +119,7 @@ class ChatController(
             delay(1500)
             while (!closed) {
                 pollControls()
-                val delayMs = if (isRunning || prompts.isNotEmpty()) 3500L else 10000L
+                val delayMs = if (isRunning || prompts.isNotEmpty() || latestPrompt != null) 3500L else 6000L
                 delay(delayMs)
             }
         }
@@ -303,8 +304,55 @@ class ChatController(
         messages.addAll(nextList)
         nextCursor = buffer.nextCursor
         loadingOlder = false
+        updateLatestPrompt(raw)
         loadMessageImages(raw)
         if (initial || prevCount != messages.size) scrollTick++
+        maybeAutoShowPrompt()
+    }
+
+    private fun updateLatestPrompt(raw: List<kotlinx.serialization.json.JsonElement>) {
+        val rawObjs = raw.mapNotNull { it as? JsonObject }
+        val last = rawObjs.lastOrNull { (it.arr("questions")?.isNotEmpty() == true) || it.str("role") == "user" }
+        val qs = last?.arr("questions")
+        if (last != null && qs != null && qs.isNotEmpty()) {
+            val tid = last.str("turnId")
+            val mid = last.str("id")
+            val map = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>(last)
+            map["id"] = kotlinx.serialization.json.JsonPrimitive("async-${sessionId}-${tid}-${mid}")
+            map["kind"] = kotlinx.serialization.json.JsonPrimitive("questions")
+            map["async"] = kotlinx.serialization.json.JsonPrimitive(true)
+            latestPrompt = JsonObject(map)
+        } else {
+            latestPrompt = null
+        }
+    }
+
+    fun effectivePrompts(): List<JsonObject> {
+        val base = prompts.filter { !answeredPrompts.contains(it.str("id")) }
+        val lp = latestPrompt
+        if (lp != null && !answeredPrompts.contains(lp.str("id")) && base.none { it.str("kind") == "questions" }) {
+            return base + lp
+        }
+        return base
+    }
+
+    fun maybeAutoShowPrompt() {
+        val eff = effectivePrompts()
+        val firstId = eff.firstOrNull()?.str("id")
+        if (firstId != null && !autoShownPrompts.contains(firstId) && promptModalPrompt == null) {
+            autoShownPrompts.add(firstId)
+            promptModalPrompt = eff.first()
+        }
+    }
+
+    fun retryControls() {
+        scope.launch { pollControls() }
+    }
+
+    fun refreshAll() {
+        if (bridge.connected.value) loadInitial()
+        scope.launch { pollControls() }
+        refreshAccountBar()
     }
 
     private fun loadMessageImages(rawMessages: List<kotlinx.serialization.json.JsonElement>?) {
@@ -354,6 +402,7 @@ class ChatController(
             val result = bridge.rawCommand(deviceId, instanceId(), sessionId, action = "getControls", timeoutMs = 20_000).await()
             if (closed) return
             val ms = (result.arr("models") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+            models = ms
             val modelId = if (selectedModelId.isNotEmpty() && ms.any { (it.strOrNull("id") ?: it.str("name")) == selectedModelId }) selectedModelId else {
                 val cur = result.strOrNull("currentModel") ?: ms.firstOrNull { it.bool("isDefault") == true }?.strOrNull("id") ?: ms.firstOrNull()?.let { it.strOrNull("id") ?: it.str("name") } ?: ""
                 cur
@@ -371,14 +420,9 @@ class ChatController(
             }
             val rawPrompts = (result.arr("prompts") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
             val filtered = rawPrompts.filter { !answeredPrompts.contains(it.str("id")) }
-            val hadPrompts = prompts.isNotEmpty()
             prompts = filtered
-            val firstId = filtered.firstOrNull()?.str("id")
-            if (firstId != null && !autoShownPrompts.contains(firstId) && promptModalPrompt == null) {
-                autoShownPrompts.add(firstId)
-                promptModalPrompt = filtered.first()
-            }
             promptNotice = formatPromptNotice(result.str("warning"))
+            maybeAutoShowPrompt()
             val wasRunning = isRunning
             val nowRunning = result.bool("running") ?: (buffer.detail?.bool("running") == true)
             isRunning = nowRunning
@@ -488,6 +532,10 @@ class ChatController(
         promptModalPrompt = null
         prompts = prompts.filter { it.str("id") != promptId }
         sendStatus = "审批已提交"
+        scope.launch {
+            delay(400)
+            maybeAutoShowPrompt()
+        }
         scope.launch { delay(1200); pollControls() }
     }
 
@@ -575,7 +623,7 @@ fun ChatScreen(
                     if (controller.threadUuid() != null) {
                         TextButton(onClick = { onOpenUsage(controller.threadUuid()!!) }) { Text("用量", color = PrimaryBlue, fontSize = 13.sp) }
                     }
-                    IconButton(onClick = { controller.loadInitial() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
+                    IconButton(onClick = { controller.refreshAll() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
             )
@@ -588,16 +636,35 @@ fun ChatScreen(
                     if (controller.sendStatus.isNotEmpty()) {
                         Text(controller.sendStatus, fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (controller.promptNotice.isNotEmpty() && controller.prompts.isEmpty()) {
-                        Text(controller.promptNotice, fontSize = 11.sp, color = WarnAmber, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val effPrompts = controller.effectivePrompts()
+                    if (controller.promptNotice.isNotEmpty() && effPrompts.isEmpty()) {
+                        Surface(
+                            color = Color(0xFFFFF7ED),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFED7AA)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                Text("审批读取提示", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF9A3412))
+                                Spacer(Modifier.height(2.dp))
+                                Text(controller.promptNotice, fontSize = 12.sp, color = Color(0xFF7C2D12), maxLines = 4)
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    TextButton(onClick = { controller.retryControls() }, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                                        Text("重试读取审批", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("后台读取需电脑端 Cockpit 1.6.12+", fontSize = 10.5.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                     }
-                    if (controller.prompts.isNotEmpty()) {
+                    if (effPrompts.isNotEmpty()) {
                         Button(
-                            onClick = { controller.promptModalPrompt = controller.prompts.first() },
+                            onClick = { controller.promptModalPrompt = effPrompts.first() },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFEF3C7), contentColor = Color(0xFFB45309)),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        ) { Text("查看待处理审批（${controller.prompts.size}）", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                        ) { Text("查看待处理审批/回答（${effPrompts.size}）", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                     }
 
                     // Account switch bar + tools

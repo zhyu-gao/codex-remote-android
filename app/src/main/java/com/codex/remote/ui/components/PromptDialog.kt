@@ -118,11 +118,20 @@ fun PromptDialog(
                 replyPrompt("answer", extra)
                 return
             }
-            val answers = inputs.map { it }
+            val answers = questions.indices.map { i ->
+                inputs.getOrElse(i) { "" }.ifBlank {
+                    selected.getOrElse(i, emptySet()).firstOrNull() ?: ""
+                }
+            }
             val text = if (answers.size == 1) answers[0] else answers.mapIndexed { i, a -> "${questions[i].title}\n$a" }.joinToString("\n\n")
-            val turnId = prompt.strOrNull("turnId") ?: currentTurnId
-            if (!turnId.isNullOrEmpty() && isRunning) {
-                runCmd("replyAsync", buildJsonObject { put("turnId", turnId); put("text", text) })
+            if (text.length > 100000) { submitError = "回答过长，请缩短后提交"; return }
+            val promptTurnId = prompt.strOrNull("turnId") ?: currentTurnId
+            if (!currentTurnId.isNullOrEmpty() && !promptTurnId.isNullOrEmpty() && currentTurnId != promptTurnId && isRunning) {
+                submitError = "当前轮次已更换，请刷新会话核对"
+                return
+            }
+            if (!promptTurnId.isNullOrEmpty() && (isRunning || prompt.bool("active") == true)) {
+                runCmd("replyAsync", buildJsonObject { put("turnId", promptTurnId); put("text", text) })
             } else {
                 runCmd("sendMessage", buildJsonObject { put("text", text) })
             }
