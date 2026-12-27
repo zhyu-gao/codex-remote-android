@@ -53,8 +53,9 @@ import com.codex.remote.ui.components.MarkdownText
 import com.codex.remote.ui.components.PromptDialog
 import com.codex.remote.ui.components.QuickPromptsSheet
 import com.codex.remote.ui.components.RemoteBase64Image
+import com.codex.remote.ui.components.SessionMenuSheet
 import com.codex.remote.ui.components.SwitchAccountDialog
-import com.codex.remote.ui.components.VoiceInputButton
+import com.codex.remote.ui.components.rememberVoiceInput
 import com.codex.remote.ui.theme.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
@@ -923,10 +924,9 @@ fun ChatScreen(
     var viewerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var viewerIndex by remember { mutableIntStateOf(0) }
     var confirmFullAccess by remember { mutableStateOf(false) }
-    var modelMenuOpen by remember { mutableStateOf(false) }
-    var effortMenuOpen by remember { mutableStateOf(false) }
     var quickSheetOpen by remember { mutableStateOf(false) }
-    var toolsExpanded by remember { mutableStateOf(false) }
+    var moreSheetOpen by remember { mutableStateOf(false) }
+    var runningSendMenuOpen by remember { mutableStateOf(false) }
     var messageMenuFor by remember { mutableStateOf<String?>(null) }
     var sessionMenuOpen by remember { mutableStateOf(false) }
     var renameDialog by remember { mutableStateOf(false) }
@@ -939,6 +939,10 @@ fun ChatScreen(
     var fullSearchError by remember { mutableStateOf("") }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         for (u in uris.take(4)) controller.addImage(context, u)
+    }
+    val launchVoice = rememberVoiceInput { spoken ->
+        val sep = if (controller.inputText.isBlank()) "" else " "
+        controller.onInputChange(controller.inputText + sep + spoken)
     }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -1030,6 +1034,16 @@ fun ChatScreen(
                                     text = { Text("归档会话", fontSize = 13.sp, color = DangerRed) },
                                     onClick = { sessionMenuOpen = false; confirmArchive = true },
                                 )
+                                if (controller.threadUuid() != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("查看用量", fontSize = 13.sp) },
+                                        onClick = { sessionMenuOpen = false; onOpenUsage(controller.threadUuid()!!) },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("导出会话", fontSize = 13.sp) },
+                                    onClick = { sessionMenuOpen = false; SessionExport.share(context, controller.sessionTitle, controller.messages) },
+                                )
                             }
                         }
                         Spacer(Modifier.width(3.dp))
@@ -1040,18 +1054,6 @@ fun ChatScreen(
                             Text("查找", color = TextMain, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                         }
                         Spacer(Modifier.width(3.dp))
-                        Surface(shape = PillShape, color = StatusSlateBg, modifier = Modifier.clickable {
-                            SessionExport.share(context, controller.sessionTitle, controller.messages)
-                        }) {
-                            Text("导出", color = TextMain, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                        }
-                        Spacer(Modifier.width(3.dp))
-                        if (controller.threadUuid() != null) {
-                            Surface(shape = PillShape, color = StatusBlueBg, border = BorderStroke(1.dp, StatusBlueBorder), modifier = Modifier.clickable { onOpenUsage(controller.threadUuid()!!) }) {
-                                Text("用量", color = PrimaryBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
-                            }
-                            Spacer(Modifier.width(3.dp))
-                        }
                         IconButton(onClick = { controller.refreshAll() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
@@ -1128,112 +1130,21 @@ fun ChatScreen(
                         }
                     }
 
-                    // Account switch bar (expanded view only; collapsed view keeps a compact chip)
-                    if (toolsExpanded && controller.accountBarVisible) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                            Surface(
-                                shape = RoundedCornerShape(99.dp), color = Color(0xFFEFF6FF),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
-                                modifier = Modifier.weight(1f, fill = false).clickable {
-                                    if (controller.accountNote == "点击重试" || controller.accountNote == "未走本地号池") controller.refreshAccountBar()
-                                    controller.switchModalVisible = true
-                                },
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
-                                    Text("切换账号", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(controller.accountLabel, fontSize = 12.5.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
-                                    Text(" ▾", fontSize = 11.sp, color = TextMuted)
-                                }
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(controller.accountNote, fontSize = 10.5.sp, color = TextMuted, maxLines = 1, modifier = Modifier.weight(1f, fill = false), overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-
-                    // Controls row (pill chips; compact by default to save keyboard space)
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box {
-                            val modelLabel = controller.models.firstOrNull { (it.strOrNull("id") ?: it.str("name")) == controller.selectedModelId }
-                                ?.let { it.str("name").ifEmpty { it.str("id") } } ?: "模型"
-                            Surface(
-                                shape = RoundedCornerShape(99.dp),
-                                color = Color(0xFFEFF6FF),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFDBEAFE)),
-                                modifier = Modifier.clickable(enabled = !controller.isRunning) { modelMenuOpen = true },
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)) {
-                                    Text(modelLabel, fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 76.dp))
-                                    Text(" ▾", fontSize = 10.sp, color = PrimaryBlue)
-                                }
-                            }
-                            DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { modelMenuOpen = false }) {
-                                for (m in controller.models) {
-                                    val mid = m.strOrNull("id") ?: m.str("name")
-                                    val label = m.str("name").ifEmpty { mid }
-                                    DropdownMenuItem(
-                                        text = { Text(label, fontSize = 13.sp, color = if (mid == controller.selectedModelId) PrimaryBlue else TextMain) },
-                                        onClick = { modelMenuOpen = false; controller.onModelChange(mid) },
-                                    )
-                                }
-                            }
-                        }
-                        if (toolsExpanded && controller.efforts.isNotEmpty()) {
-                            Box {
-                                Surface(
-                                    shape = RoundedCornerShape(99.dp),
-                                    color = Color(0xFFF1F5F9),
-                                    modifier = Modifier.clickable { effortMenuOpen = true },
-                                ) {
-                                    Text(effortLabel(controller.selectedEffort), fontSize = 11.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
-                                }
-                                DropdownMenu(expanded = effortMenuOpen, onDismissRequest = { effortMenuOpen = false }) {
-                                    for (e in controller.efforts) {
-                                        DropdownMenuItem(text = { Text(effortLabel(e), fontSize = 13.sp) }, onClick = { effortMenuOpen = false; controller.onEffortChange(e) })
-                                    }
-                                }
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(99.dp),
-                            color = if (controller.access == "full") Color(0xFFFEF3C7) else Color(0xFFF1F5F9),
-                            modifier = Modifier.clickable {
-                                if (controller.access == "full") controller.access = "ask" else confirmFullAccess = true
-                            },
+                    if (controller.isRunning) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
                         ) {
-                            Text(
-                                if (controller.access == "full") "完全访问" else "需确认",
-                                fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                                color = if (controller.access == "full") Color(0xFFB45309) else TextMuted,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                            )
-                        }
-                        if (!toolsExpanded && controller.accountBarVisible) {
+                            Box(Modifier.size(7.dp).background(Color(0xFFF59E0B), CircleShape))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Codex 正在运行", fontSize = 11.5.sp, color = TextMuted, modifier = Modifier.weight(1f))
                             Surface(
-                                shape = RoundedCornerShape(99.dp),
-                                color = Color(0xFFEFF6FF),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
-                                modifier = Modifier.clickable { controller.switchModalVisible = true },
-                            ) {
-                                Text("切号", fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
-                            }
-                        }
-                        Spacer(Modifier.weight(1f))
-                        if (controller.isRunning) {
-                            Surface(
-                                shape = RoundedCornerShape(99.dp),
+                                shape = PillShape,
                                 color = Color(0xFFFEE2E2),
                                 modifier = Modifier.clickable { controller.onStopRun() },
                             ) {
-                                Text("■ 停止", fontSize = 11.sp, color = DangerRed, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
+                                Text("■ 停止", fontSize = 11.sp, color = DangerRed, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
                             }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(99.dp),
-                            color = Color(0xFFF1F5F9),
-                            modifier = Modifier.clickable { toolsExpanded = !toolsExpanded },
-                        ) {
-                            Text(if (toolsExpanded) "▴ 收起" else "▾ 更多", fontSize = 11.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp))
                         }
                     }
 
@@ -1284,33 +1195,21 @@ fun ChatScreen(
 
                     Spacer(Modifier.height(6.dp))
 
-                    // Input row
+                    // 输入行只保留：更多(+) / 输入框 / 发送
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        Box(
-                            modifier = Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
-                                .background(BrandButtonGradient)
-                                .clickable { quickSheetOpen = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("快捷", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
-                        }
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = StatusSlateBg,
-                            modifier = Modifier.size(46.dp).clickable { imagePicker.launch("image/*") },
+                            modifier = Modifier.size(46.dp).clickable { moreSheetOpen = true },
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text("图", fontSize = 14.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                                Text("+", fontSize = 22.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
                             }
-                        }
-                        VoiceInputButton { spoken ->
-                            val sep = if (controller.inputText.isBlank()) "" else " "
-                            controller.onInputChange(controller.inputText + sep + spoken)
                         }
                         OutlinedTextField(
                             value = controller.inputText,
                             onValueChange = { controller.onInputChange(it) },
-                            placeholder = { Text(if (controller.isRunning) "追加消息：排队或插入" else "继续对话…", fontSize = 14.sp, color = Color(0xFF94A3B8)) },
+                            placeholder = { Text(if (controller.isRunning) "输入消息，插入或排队…" else "继续对话…", fontSize = 14.sp, color = Color(0xFF94A3B8)) },
                             modifier = Modifier.weight(1f).heightIn(min = 46.dp, max = 150.dp),
                             shape = RoundedCornerShape(23.dp),
                             maxLines = 5,
@@ -1325,41 +1224,27 @@ fun ChatScreen(
                             ),
                         )
                         val canSubmit = (controller.inputText.trim().isNotEmpty() || controller.pendingImages.isNotEmpty()) && !controller.sending
-                        if (controller.isRunning) {
-                            OutlinedButton(
-                                onClick = { controller.onSteer() },
-                                enabled = canSubmit,
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier.height(46.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, if (canSubmit) PrimaryBlue else Color(0xFFE2E8F0)),
-                            ) {
-                                Text("插入", fontSize = 12.5.sp, color = if (canSubmit) PrimaryBlue else Color(0xFF94A3B8), fontWeight = FontWeight.SemiBold)
-                            }
-                            Button(
-                                onClick = { controller.onQueue() },
-                                enabled = canSubmit,
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(46.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = PrimaryBlue,
-                                    contentColor = Color.White,
-                                    disabledContainerColor = Color(0xFFE2E8F0),
-                                    disabledContentColor = Color(0xFF94A3B8),
-                                ),
-                            ) {
-                                Text(if (controller.sending) "…" else "排队", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        } else {
+                        Box {
                             Box(
                                 modifier = Modifier.size(46.dp)
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(if (canSubmit) BrandButtonGradient else Brush.linearGradient(listOf(Color(0xFFE2E8F0), Color(0xFFE2E8F0))))
-                                    .clickable(enabled = canSubmit) { controller.onSend() },
+                                    .clickable(enabled = canSubmit) {
+                                        if (controller.isRunning) runningSendMenuOpen = true else controller.onSend()
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(Icons.Filled.Send, contentDescription = "发送", tint = if (canSubmit) Color.White else Color(0xFF94A3B8), modifier = Modifier.size(19.dp))
+                            }
+                            DropdownMenu(expanded = runningSendMenuOpen, onDismissRequest = { runningSendMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("插入当前任务", fontSize = 13.sp) },
+                                    onClick = { runningSendMenuOpen = false; controller.onSteer() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("加入排队（当前任务结束后发送）", fontSize = 13.sp) },
+                                    onClick = { runningSendMenuOpen = false; controller.onQueue() },
+                                )
                             }
                         }
                     }
@@ -1519,6 +1404,41 @@ fun ChatScreen(
         QuickPromptsSheet(
             onPick = { controller.onInputChange(it) },
             onDismiss = { quickSheetOpen = false },
+        )
+    }
+
+    if (moreSheetOpen) {
+        SessionMenuSheet(
+            models = controller.models,
+            selectedModelId = controller.selectedModelId,
+            modelEnabled = !controller.isRunning,
+            onSelectModel = { controller.onModelChange(it) },
+            efforts = controller.efforts,
+            selectedEffort = controller.selectedEffort,
+            onSelectEffort = { controller.onEffortChange(it) },
+            access = controller.access,
+            onSelectAccess = { mode ->
+                if (mode == "full" && controller.access != "full") {
+                    moreSheetOpen = false
+                    confirmFullAccess = true
+                } else {
+                    controller.access = mode
+                }
+            },
+            accountVisible = controller.accountBarVisible,
+            accountLabel = controller.accountLabel,
+            accountNote = controller.accountNote,
+            onOpenAccount = {
+                if (controller.accountNote == "点击重试" || controller.accountNote == "未走本地号池") controller.refreshAccountBar()
+                moreSheetOpen = false
+                controller.switchModalVisible = true
+            },
+            isRunning = controller.isRunning,
+            onOpenQuick = { moreSheetOpen = false; quickSheetOpen = true },
+            onPickImage = { moreSheetOpen = false; imagePicker.launch("image/*") },
+            onVoice = { moreSheetOpen = false; launchVoice() },
+            onStop = { moreSheetOpen = false; controller.onStopRun() },
+            onDismiss = { moreSheetOpen = false },
         )
     }
 
