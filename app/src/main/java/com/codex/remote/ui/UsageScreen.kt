@@ -14,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -177,24 +179,27 @@ fun UsageScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("用量与账号", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                        Text(if (title.isNotEmpty()) "$title · ${dev?.name ?: ""}" else (dev?.name ?: ""), fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
-                actions = {
-                    IconButton(onClick = {
-                        scope.launch {
-                            if (tab == 1) loadOverview() else if (tab == 2) loadLogs(false)
-                            else bridge.refresh()
+            Column(modifier = Modifier.background(HeaderSoftGradient)) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("用量与账号", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                            Text(if (title.isNotEmpty()) "$title · ${dev?.name ?: ""}" else (dev?.name ?: ""), fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                    }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
-            )
+                    },
+                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
+                    actions = {
+                        IconButton(onClick = {
+                            scope.launch {
+                                if (tab == 1) loadOverview() else if (tab == 2) loadLogs(false)
+                                else bridge.refresh()
+                            }
+                        }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                )
+                HorizontalDivider(thickness = 1.dp, color = BorderLight)
+            }
         },
         containerColor = BgLight,
     ) { inner ->
@@ -212,7 +217,7 @@ fun UsageScreen(
                     if (pickThread.isEmpty() && localSessions.isNotEmpty()) pickThread = threadUuidFromSessionId(localSessions.first().str("id")) ?: ""
                     Spacer(Modifier.height(8.dp))
                     if (localSessions.isNotEmpty()) {
-                        Surface(shape = RoundedCornerShape(12.dp), color = CardWhite, modifier = Modifier.fillMaxWidth()) {
+                        Surface(shape = InnerCardShape, color = CardWhite, border = SoftBorder, modifier = Modifier.fillMaxWidth().softCardShadow(1.dp)) {
                             Column(modifier = Modifier.padding(vertical = 4.dp)) {
                                 localSessions.take(20).forEach { s ->
                                     val sid = s.str("id")
@@ -233,12 +238,13 @@ fun UsageScreen(
                         Text("未找到可切号的本地会话（请先在会话内打开切号功能）。", fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 12.dp))
                     }
                     Spacer(Modifier.height(16.dp))
-                    Button(
-                        onClick = { switchDialogOpen = true },
-                        enabled = pickThread.isNotEmpty() && (dev?.accountBridge != false),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text("打开「${title.ifEmpty { "会话" }}」账号切换", fontSize = 15.sp) }
+                    val canSwitch = pickThread.isNotEmpty() && (dev?.accountBridge != false)
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(14.dp))
+                            .background(if (canSwitch) BrandButtonGradient else Brush.linearGradient(listOf(Color(0xFFE2E8F0), Color(0xFFE2E8F0))))
+                            .clickable(enabled = canSwitch) { switchDialogOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("打开「${title.ifEmpty { "会话" }}」账号切换", fontSize = 15.sp, color = if (canSwitch) Color.White else Color(0xFF94A3B8), fontWeight = FontWeight.SemiBold) }
                     if (dev != null && !dev.accountBridge) {
                         Spacer(Modifier.height(8.dp))
                         Text("该电脑 Cockpit 版本未内置切号功能，请升级到 v1.6.11 及以上。", color = WarnAmber, fontSize = 12.sp)
@@ -260,7 +266,7 @@ fun UsageScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Surface(shape = RoundedCornerShape(14.dp), color = CardWhite, modifier = Modifier.fillMaxWidth()) {
+                    Surface(shape = InnerCardShape, color = CardWhite, border = SoftBorder, modifier = Modifier.fillMaxWidth().softCardShadow(1.dp)) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text("当前后续账号", fontSize = 12.sp, color = TextMuted)
                             Text(selectedSummary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.padding(top = 4.dp))
@@ -281,13 +287,16 @@ fun UsageScreen(
                     metrics.chunked(2).forEach { pair ->
                         Row(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             for (m in pair) {
-                                Surface(shape = RoundedCornerShape(14.dp), color = CardWhite, modifier = Modifier.weight(1f)) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text(m.title, fontSize = 12.sp, color = TextMuted)
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(m.value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(m.sub, fontSize = 11.sp, color = TextMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Surface(shape = InnerCardShape, color = CardWhite, border = SoftBorder, modifier = Modifier.weight(1f).softCardShadow(1.dp)) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Box(modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)).background(BrandGradient))
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Text(m.title, fontSize = 12.sp, color = TextMuted)
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(m.value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(m.sub, fontSize = 11.sp, color = TextMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
                                 }
                             }
@@ -311,7 +320,7 @@ fun UsageScreen(
                     LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
                         items(count = logsRows.size, key = { logsRows[it].id }) { idx ->
                             val r = logsRows[idx]
-                            Surface(shape = RoundedCornerShape(12.dp), color = CardWhite, modifier = Modifier.fillMaxWidth()) {
+                            Surface(shape = InnerCardShape, color = CardWhite, border = SoftBorder, modifier = Modifier.fillMaxWidth().softCardShadow(1.dp)) {
                                 Column(modifier = Modifier.padding(12.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(r.timeText, fontSize = 12.sp, color = TextMain, fontWeight = FontWeight.Medium)

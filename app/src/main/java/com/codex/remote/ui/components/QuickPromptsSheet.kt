@@ -1,6 +1,8 @@
 package com.codex.remote.ui.components
 
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,8 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.codex.remote.ui.theme.TextMain
-import com.codex.remote.ui.theme.TextMuted
+import com.codex.remote.ui.theme.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -63,15 +64,20 @@ fun QuickPromptsSheet(
         Column(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
-            Text("快捷指令", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(4.dp).height(18.dp).background(PrimaryBlue, RoundedCornerShape(2.dp)))
+                Spacer(Modifier.width(8.dp))
+                Text("快捷指令", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
+            }
             Text("点击填入输入框，可自定义常用提示词", fontSize = 11.5.sp, color = TextMuted, modifier = Modifier.padding(top = 2.dp))
             Spacer(Modifier.height(8.dp))
             Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 for ((idx, q) in (PRESETS + customs).withIndex()) {
                     val isCustom = idx >= PRESETS.size
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = Color(0xFFF8FAFC),
+                        border = BorderStroke(1.dp, Color(0xFFE6ECF5)),
                         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
                     ) {
                         Row(

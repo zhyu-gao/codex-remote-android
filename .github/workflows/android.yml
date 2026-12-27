@@ -73,7 +73,7 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" out/CodexRemote-*.apk out/SHA256SUMS.txt \
             --title "Codex Remote Android ${GITHUB_REF_NAME}" \
-            --notes $'Codex Remote 原生 Android 客户端（Kotlin + Jetpack Compose）\n\n- 通知快捷审批：heads-up 通知内直接允许/拒绝，锁屏隐藏命令内容、解锁后才可审批，多会话通知分组\n- 待办状态前置：首页「待你处理」聚合入口，会话与项目列表显示待审批徽章并优先置顶\n- 输入效率：快捷指令栏（支持自定义）、消息长按复制/引用、底部工具栏折叠\n- 性能与连接：增量消息更新、derivedStateOf 吸底、断线自动重连状态与补拉\n- 全新自适应应用图标：渐变底 + 终端窗口 + 在线状态徽章，通知图标同步焕新\n- 原生 Compose 浅色界面，系统级键盘 adjustResize 适配\n- 端到端加密直连 Cockpit，支持会话聊天、审批、模型选择\n- 会话内直接切换后续请求账号、查看用量与请求记录\n- 默认服务器：https://115.159.41.122:8001' \
+            --notes $'Codex Remote 原生 Android 客户端（Kotlin + Jetpack Compose）\n\n- 界面视觉焕新：统一蓝紫渐变品牌语言、柔和阴影与圆角体系，设备英雄卡、渐变顶栏、状态胶囊、消息气泡与登录页同步升级\n- 通知快捷审批：heads-up 通知内直接允许/拒绝，锁屏隐藏命令内容、解锁后才可审批，多会话通知分组\n- 待办状态前置：首页「待你处理」聚合入口，会话与项目列表显示待审批徽章并优先置顶\n- 输入效率：快捷指令栏（支持自定义）、消息长按复制/引用、底部工具栏折叠\n- 性能与连接：增量消息更新、derivedStateOf 吸底、断线自动重连状态与补拉\n- 全新自适应应用图标：渐变底 + 终端窗口 + 在线状态徽章，通知图标同步焕新\n- 原生 Compose 浅色界面，系统级键盘 adjustResize 适配\n- 端到端加密直连 Cockpit，支持会话聊天、审批、模型选择\n- 会话内直接切换后续请求账号、查看用量与请求记录\n- 默认服务器：https://115.159.41.122:8001' \
             || gh release upload "${GITHUB_REF_NAME}" out/CodexRemote-*.apk out/SHA256SUMS.txt --clobber
 
       - name: Sync APK to domestic mirror server

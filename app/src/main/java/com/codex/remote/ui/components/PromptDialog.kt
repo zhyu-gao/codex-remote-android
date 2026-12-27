@@ -154,12 +154,28 @@ fun PromptDialog(
 
     Dialog(onDismissRequest = { if (!responding) onDismissLocal() }) {
         Surface(
-            shape = RoundedCornerShape(20.dp), color = CardWhite,
+            shape = RoundedCornerShape(22.dp), color = CardWhite,
+            border = androidx.compose.foundation.BorderStroke(1.dp, BorderLight),
             modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = 560.dp),
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text(heading, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (kind == "permissions") WarnAmber else PrimaryBlue)
-                Spacer(Modifier.height(10.dp))
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                        .background(if (kind == "permissions") StatusAmberBg else StatusBlueBg)
+                        .padding(horizontal = 18.dp, vertical = 13.dp),
+                ) {
+                    Box(
+                        Modifier.size(28.dp).background(
+                            if (kind == "permissions") Color(0xFFFEF3C7) else Color(0xFFDBEAFE),
+                            androidx.compose.foundation.shape.CircleShape,
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("!", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (kind == "permissions") StatusAmberText else PrimaryBlue) }
+                    Spacer(Modifier.width(10.dp))
+                    Text(heading, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = if (kind == "permissions") Color(0xFF92400E) else PrimaryBlue)
+                }
+                Column(modifier = Modifier.padding(18.dp)) {
 
                 Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     val reason = prompt.str("reason")
@@ -286,6 +302,7 @@ fun PromptDialog(
                 }
             }
         }
+    }
     }
 
     if (confirmAlways) {

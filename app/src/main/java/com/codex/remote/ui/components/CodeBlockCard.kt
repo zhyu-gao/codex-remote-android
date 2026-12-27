@@ -3,6 +3,7 @@ package com.codex.remote.ui.components
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -89,29 +90,30 @@ fun CodeBlockCard(
     val codeText = Color(0xFF1E293B)
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = bg,
         border = BorderStroke(1.dp, border),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column {
             Row(
-                modifier = Modifier.fillMaxWidth().background(headerBg).padding(start = 11.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                modifier = Modifier.fillMaxWidth().background(headerBg).padding(start = 11.dp, end = 6.dp, top = 4.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(8.dp).background(dot, CircleShape))
-                Spacer(Modifier.width(6.dp))
-                Text(label, fontSize = 11.sp, color = Color(0xFF64748B), fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp)
+                Spacer(Modifier.width(7.dp))
+                Text(label, fontSize = 11.sp, color = Color(0xFF475569), fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp)
                 Spacer(Modifier.weight(1f))
-                TextButton(
-                    onClick = {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, Color(0xFFDBEAFE)),
+                    modifier = Modifier.clickable {
                         clipboard.setText(AnnotatedString(code))
                         Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
                     },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    modifier = Modifier.height(28.dp),
                 ) {
-                    Text("复制代码", fontSize = 11.sp, color = Color(0xFF2563EB), fontWeight = FontWeight.Medium)
+                    Text("复制代码", fontSize = 10.5.sp, color = Color(0xFF2563EB), fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = border)

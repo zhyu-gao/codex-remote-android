@@ -2,6 +2,7 @@ package com.codex.remote.ui
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +22,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -833,38 +836,48 @@ fun ChatScreen(
 
     Scaffold(
         topBar = {
-            Column {
+            Column(modifier = Modifier.background(HeaderSoftGradient)) {
                 TopAppBar(
                     title = {
-                        Column {
-                            Text(controller.sessionTitle, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
-                                Box(Modifier.size(6.dp).background(if (controller.online) SuccessGreen else if (reconnecting) WarnAmber else Color(0xFF94A3B8), CircleShape))
-                                Spacer(Modifier.width(5.dp))
-                                val devName = bridge.getDevice(deviceId)?.name ?: ""
-                                val statusText = when {
-                                    !channelOk && reconnecting -> "连接中断，正在自动重连…"
-                                    !channelOk -> "连接未就绪，点右上角刷新"
-                                    controller.online -> listOf(devName, "在线", "仅本会话生效").filter { it.isNotEmpty() }.joinToString(" · ")
-                                    else -> "$devName · 电脑离线或连接中…"
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(HeroGradient),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("C", fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.Bold) }
+                            Spacer(Modifier.width(9.dp))
+                            Column {
+                                Text(controller.sessionTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 1.dp)) {
+                                    Box(Modifier.size(6.dp).background(if (controller.online) SuccessGreen else if (reconnecting) WarnAmber else Color(0xFF94A3B8), CircleShape))
+                                    Spacer(Modifier.width(5.dp))
+                                    val devName = bridge.getDevice(deviceId)?.name ?: ""
+                                    val statusText = when {
+                                        !channelOk && reconnecting -> "连接中断，正在自动重连…"
+                                        !channelOk -> "连接未就绪，点右上角刷新"
+                                        controller.online -> listOf(devName, "在线", "仅本会话生效").filter { it.isNotEmpty() }.joinToString(" · ")
+                                        else -> "$devName · 电脑离线或连接中…"
+                                    }
+                                    val statusColor = when {
+                                        !channelOk && reconnecting -> WarnAmber
+                                        controller.online -> SuccessGreen
+                                        else -> TextMuted
+                                    }
+                                    Text(statusText, fontSize = 11.sp, color = statusColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                val statusColor = when {
-                                    !channelOk && reconnecting -> WarnAmber
-                                    controller.online -> SuccessGreen
-                                    else -> TextMuted
-                                }
-                                Text(statusText, fontSize = 11.sp, color = statusColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     },
                     navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
                     actions = {
                         if (controller.threadUuid() != null) {
-                            TextButton(onClick = { onOpenUsage(controller.threadUuid()!!) }) { Text("用量", color = PrimaryBlue, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                            Surface(shape = PillShape, color = StatusBlueBg, border = BorderStroke(1.dp, StatusBlueBorder), modifier = Modifier.clickable { onOpenUsage(controller.threadUuid()!!) }) {
+                                Text("用量", color = PrimaryBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                            }
+                            Spacer(Modifier.width(4.dp))
                         }
                         IconButton(onClick = { controller.refreshAll() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
                 HorizontalDivider(thickness = 1.dp, color = BorderLight)
             }
@@ -900,12 +913,19 @@ fun ChatScreen(
                         }
                     }
                     if (effPrompts.isNotEmpty()) {
-                        Button(
-                            onClick = { controller.promptModalPrompt = effPrompts.first() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFEF3C7), contentColor = Color(0xFFB45309)),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        ) { Text("查看待处理审批/回答（${effPrompts.size}）", fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                        Surface(
+                            shape = InnerCardShape,
+                            color = StatusAmberBg,
+                            border = BorderStroke(1.dp, StatusAmberBorder),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { controller.promptModalPrompt = effPrompts.first() },
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                Box(Modifier.size(8.dp).background(Color(0xFFF59E0B), CircleShape))
+                                Spacer(Modifier.width(8.dp))
+                                Text("查看待处理审批/回答（${effPrompts.size}）", fontSize = 13.sp, color = Color(0xFF92400E), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text("去处理 ›", fontSize = 12.sp, color = StatusAmberText, fontWeight = FontWeight.Medium)
+                            }
+                        }
                     }
 
                     // Account switch bar (expanded view only; collapsed view keeps a compact chip)
@@ -1048,15 +1068,13 @@ fun ChatScreen(
 
                     // Input row
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFFEFF6FF),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFDBEAFE)),
-                            modifier = Modifier.size(46.dp).clickable { quickSheetOpen = true },
+                        Box(
+                            modifier = Modifier.size(46.dp).clip(RoundedCornerShape(14.dp))
+                                .background(BrandButtonGradient)
+                                .clickable { quickSheetOpen = true },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("快捷", fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
-                            }
+                            Text("快捷", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
                         }
                         OutlinedTextField(
                             value = controller.inputText,
@@ -1103,19 +1121,15 @@ fun ChatScreen(
                                 Text(if (controller.sending) "…" else "排队", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         } else {
-                            Button(
-                                onClick = { controller.onSend() },
-                                enabled = canSubmit,
-                                shape = RoundedCornerShape(23.dp),
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(46.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = PrimaryBlue,
-                                    contentColor = Color.White,
-                                    disabledContainerColor = Color(0xFFE2E8F0),
-                                    disabledContentColor = Color(0xFF94A3B8),
-                                ),
-                            ) { Icon(Icons.Filled.Send, contentDescription = "发送", modifier = Modifier.size(19.dp)) }
+                            Box(
+                                modifier = Modifier.size(46.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (canSubmit) BrandButtonGradient else Brush.linearGradient(listOf(Color(0xFFE2E8F0), Color(0xFFE2E8F0))))
+                                    .clickable(enabled = canSubmit) { controller.onSend() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.Send, contentDescription = "发送", tint = if (canSubmit) Color.White else Color(0xFF94A3B8), modifier = Modifier.size(19.dp))
+                            }
                         }
                     }
                 }
@@ -1161,12 +1175,14 @@ fun ChatScreen(
                     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                         Box(modifier = Modifier.fillMaxWidth(0.9f)) {
                             Surface(
-                                color = BubbleUser,
+                                color = Color.Transparent,
                                 shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
-                                modifier = Modifier.fillMaxWidth().pointerInput(m.id) {
-                                    detectTapGestures(onLongPress = { messageMenuFor = m.id })
-                                },
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFC7DBFF)),
+                                modifier = Modifier.fillMaxWidth()
+                                    .background(UserBubbleGradient, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp))
+                                    .pointerInput(m.id) {
+                                        detectTapGestures(onLongPress = { messageMenuFor = m.id })
+                                    },
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
                                     MarkdownText(m.content, isUser = true)
@@ -1189,8 +1205,8 @@ fun ChatScreen(
                         Surface(
                             color = CardWhite,
                             shape = RoundedCornerShape(16.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE8EDF5)),
-                            shadowElevation = 0.5.dp,
+                            border = SoftBorder,
+                            shadowElevation = 1.dp,
                             modifier = Modifier.fillMaxWidth().pointerInput(m.id) {
                                 detectTapGestures(onLongPress = { messageMenuFor = m.id })
                             },
@@ -1198,12 +1214,12 @@ fun ChatScreen(
                             Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Box(
-                                        modifier = Modifier.size(20.dp).background(PrimaryBlue, CircleShape),
+                                        modifier = Modifier.size(22.dp).clip(RoundedCornerShape(7.dp)).background(HeroGradient),
                                         contentAlignment = Alignment.Center,
-                                    ) { Text("C", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold) }
-                                    Spacer(Modifier.width(7.dp))
-                                    Text(m.author, fontSize = 12.sp, color = TextMuted, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                                    Text("长按：复制/引用", fontSize = 9.5.sp, color = Color(0xFF94A3B8))
+                                    ) { Text("C", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold) }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(m.author, fontSize = 12.sp, color = TextMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text("长按更多", fontSize = 9.5.sp, color = Color(0xFFB6C2D2))
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 MarkdownText(m.content, isUser = false)
@@ -1225,17 +1241,21 @@ fun ChatScreen(
                     Surface(
                         color = CardWhite,
                         shape = RoundedCornerShape(16.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFBFDBFE)),
-                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, Color(0xFFC7DBFF)),
+                        modifier = Modifier.fillMaxWidth().softCardShadow(2.dp),
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().background(StatusBlueBg).padding(horizontal = 13.dp, vertical = 7.dp),
+                            ) {
                                 CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp, color = PrimaryBlue)
                                 Spacer(Modifier.width(7.dp))
-                                Text("Codex 正在输出…", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                                Text("Codex 正在输出…", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold)
                             }
-                            Spacer(Modifier.height(8.dp))
-                            MarkdownText(controller.streamText)
+                            Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+                                MarkdownText(controller.streamText)
+                            }
                         }
                     }
                 }

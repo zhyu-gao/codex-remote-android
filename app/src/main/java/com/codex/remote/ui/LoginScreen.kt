@@ -57,14 +57,16 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
         ) {
             Box(
                 modifier = Modifier
-                    .size(70.dp)
-                    .shadow(10.dp, RoundedCornerShape(22.dp), ambientColor = Color(0x402563EB), spotColor = Color(0x402563EB))
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF60A5FA)))),
+                    .size(78.dp)
+                    .shadow(14.dp, RoundedCornerShape(24.dp), ambientColor = Color(0x403B4FD8), spotColor = Color(0x403B4FD8))
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(HeroGradient),
                 contentAlignment = Alignment.Center,
-            ) { Text("⌘", fontSize = 34.sp, color = Color.White, fontWeight = FontWeight.Bold) }
+            ) {
+                Text("›_", fontSize = 34.sp, color = Color(0xFF7DD3FC), fontWeight = FontWeight.Bold)
+            }
             Spacer(Modifier.height(16.dp))
-            Text("Codex Remote", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
+            Text("Codex Remote", fontSize = 25.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Text("远程查看会话、审批执行与切换账号", fontSize = 13.5.sp, color = TextMuted, modifier = Modifier.padding(top = 6.dp))
 
             Spacer(Modifier.height(28.dp))
@@ -79,10 +81,10 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
 
             if (!checking) {
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = CardShape,
                     colors = CardDefaults.cardColors(containerColor = CardWhite),
-                    border = BorderStroke(1.dp, Color(0xFFE8EDF5)),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    border = SoftBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
@@ -111,27 +113,28 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
                             Text(error, color = DangerRed, fontSize = 13.sp)
                         }
                         Spacer(Modifier.height(18.dp))
-                        Button(
-                            onClick = {
-                                if (username.isBlank() || password.isEmpty()) { error = "请输入用户名和密码"; return@Button }
-                                scope.launch {
-                                    loading = true
-                                    error = ""
-                                    try {
-                                        auth.login(baseUrl, username, password)
-                                        bridge.start()
-                                        onLoginSuccess()
-                                    } catch (e: Exception) {
-                                        error = e.message ?: "登录失败，请检查网络"
-                                    } finally {
-                                        loading = false
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(50.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (loading) Brush.linearGradient(listOf(Color(0xFF94A3B8), Color(0xFF94A3B8))) else BrandButtonGradient)
+                                .clickable(enabled = !loading) {
+                                    if (username.isBlank() || password.isEmpty()) { error = "请输入用户名和密码"; return@clickable }
+                                    scope.launch {
+                                        loading = true
+                                        error = ""
+                                        try {
+                                            auth.login(baseUrl, username, password)
+                                            bridge.start()
+                                            onLoginSuccess()
+                                        } catch (e: Exception) {
+                                            error = e.message ?: "登录失败，请检查网络"
+                                        } finally {
+                                            loading = false
+                                        }
                                     }
-                                }
-                            },
-                            enabled = !loading,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                        ) { Text(if (loading) "正在登录…" else "登 录", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) { Text(if (loading) "正在登录…" else "登 录", fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.SemiBold) }
 
                         Spacer(Modifier.height(8.dp))
                         TextButton(onClick = { showServer = !showServer }) {

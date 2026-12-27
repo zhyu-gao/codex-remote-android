@@ -5,13 +5,13 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val BgLight = Color(0xFFF4F6FA)
+val BgLight = Color(0xFFF5F7FB)
 val CardWhite = Color(0xFFFFFFFF)
 val PrimaryBlue = Color(0xFF2563EB)
-val TextMain = Color(0xFF1E293B)
+val TextMain = Color(0xFF16233B)
 val TextMuted = Color(0xFF64748B)
-val BorderLight = Color(0xFFE2E8F0)
-val BubbleUser = Color(0xFFDBEAFE)
+val BorderLight = Color(0xFFE6ECF5)
+val BubbleUser = Color(0xFFE8F2FF)
 val BubbleUserText = Color(0xFF1E3A8A)
 val SuccessGreen = Color(0xFF16A34A)
 val DangerRed = Color(0xFFDC2626)
@@ -32,6 +32,7 @@ private val LightColors = lightColorScheme(
     outlineVariant = BorderLight,
     error = DangerRed,
     errorContainer = Color(0xFFFEE2E2),
+    surfaceTint = Color.Transparent,
 )
 
 @Composable

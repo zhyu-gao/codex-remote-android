@@ -1,9 +1,11 @@
 package com.codex.remote.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -13,6 +15,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,22 +71,28 @@ fun SessionsScreen(
 
     Scaffold(
         topBar = {
-            Column {
+            Column(modifier = Modifier.background(HeaderSoftGradient)) {
                 TopAppBar(
                     title = {
                         Column {
-                            Text(proj?.str("name")?.ifEmpty { projectName } ?: projectName.ifEmpty { "项目会话" }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(proj?.str("name")?.ifEmpty { projectName } ?: projectName.ifEmpty { "项目会话" }, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(dev?.name ?: "", fontSize = 11.sp, color = TextMuted)
                         }
                     },
                     navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
                     actions = {
-                        TextButton(onClick = { if (proj != null) { createError = ""; newDialogOpen = true } }, enabled = proj != null && !creating) {
-                            Text("+ 新会话", fontSize = 13.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                        Surface(
+                            shape = PillShape,
+                            color = StatusBlueBg,
+                            border = BorderStroke(1.dp, StatusBlueBorder),
+                            modifier = Modifier.clickable(enabled = proj != null && !creating) { createError = ""; newDialogOpen = true },
+                        ) {
+                            Text("+ 新会话", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
                         }
+                        Spacer(Modifier.width(4.dp))
                         IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
                 HorizontalDivider(thickness = 1.dp, color = BorderLight)
             }
@@ -101,7 +110,7 @@ fun SessionsScreen(
                     }
                 },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(14.dp),
+                shape = PillShape,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = PrimaryBlue,
                     unfocusedBorderColor = BorderLight,
@@ -112,16 +121,19 @@ fun SessionsScreen(
             )
             if (pendingTotal > 0) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFFFFBEB),
-                    border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                    shape = InnerCardShape,
+                    color = StatusAmberBg,
+                    border = BorderStroke(1.dp, StatusAmberBorder),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                 ) {
-                    Text(
-                        "有 $pendingTotal 项待审批 / 待回答，已置顶",
-                        fontSize = 12.sp, color = Color(0xFF92400E), fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                        Box(Modifier.size(7.dp).background(Color(0xFFF59E0B), CircleShape))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "有 $pendingTotal 项待审批 / 待回答，已置顶",
+                            fontSize = 12.sp, color = Color(0xFF92400E), fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
             PullToRefreshBox(
@@ -138,18 +150,33 @@ fun SessionsScreen(
                     Text(if (keyword.isBlank()) "当前暂无会话（或正在同步…）" else "没有匹配的会话", color = TextMuted, fontSize = 14.sp)
                 }
             }
-            LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(count = rows.size, key = { rows[it].str("id") }) { idx ->
                     val s = rows[idx]
                     val sid = s.str("id")
                     val title = s.str("title").ifEmpty { "未命名会话" }
                     val tid = threadUuidFromSessionId(sid)
                     val pendingCount = pendingMap[RemoteBridge.promptKey(deviceId, sid)].orEmpty().size
-                    Surface(shape = RoundedCornerShape(14.dp), color = CardWhite, border = BorderStroke(1.dp, Color(0xFFE8EDF5)), modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = InnerCardShape, color = CardWhite, border = SoftBorder,
+                        modifier = Modifier.fillMaxWidth().softCardShadow(1.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable { onOpenSession(sid, title) }.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            Box(
+                                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(
+                                    if (pendingCount > 0) StatusAmberBg else if (s.bool("running") == true) StatusGreenBg else StatusBlueBg,
+                                ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    title.take(1).uppercase(), fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                                    color = if (pendingCount > 0) StatusAmberText else if (s.bool("running") == true) StatusGreenText else PrimaryBlue,
+                                )
+                            }
+                            Spacer(Modifier.width(11.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(title, fontSize = 14.5.sp, color = TextMain, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                                 Spacer(Modifier.height(4.dp))
@@ -157,20 +184,16 @@ fun SessionsScreen(
                                     Text(fmtDateTime(s.long("updatedAt")), fontSize = 11.sp, color = TextMuted)
                                     if (pendingCount > 0) {
                                         Spacer(Modifier.width(8.dp))
-                                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFFEF3C7)) {
-                                            Text("待审批 $pendingCount", fontSize = 10.sp, color = Color(0xFFB45309), fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
-                                        }
+                                        StatusPill("待审批 $pendingCount", Color(0xFFFEF3C7), StatusAmberText)
                                     } else if (s.bool("running") == true) {
                                         Spacer(Modifier.width(8.dp))
-                                        Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFDCFCE7)) {
-                                            Text("进行中", fontSize = 10.sp, color = Color(0xFF15803D), modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
-                                        }
+                                        StatusPill("进行中", StatusGreenBg, StatusGreenText)
                                     }
                                 }
                             }
                             if (tid != null && (dev?.accountBridge != false)) {
-                                TextButton(onClick = { switchTarget = tid to title }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                                    Text("切号", fontSize = 12.5.sp, color = PrimaryBlue)
+                                Surface(shape = PillShape, color = StatusBlueBg, modifier = Modifier.clickable { switchTarget = tid to title }) {
+                                    Text("切号", fontSize = 11.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
                                 }
                             }
                         }
