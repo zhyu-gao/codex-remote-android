@@ -216,7 +216,7 @@ fun DevicesScreen(
             }
 
             if (pendingItems.isNotEmpty()) {
-                val pendingDeviceId = cur?.id.orEmpty()
+                val pendingDeviceId = selected?.id.orEmpty()
                 item(key = "pending-hub") {
                     PendingHubCard(
                         items = pendingItems,
