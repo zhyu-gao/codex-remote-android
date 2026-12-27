@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- soft drop shadow -->
+    <path
+        android:fillColor="#47071022"
+        android:pathData="M37,27h34a13,13 0,0 1,13 13v33a13,13 0,0 1,-13 13H37a13,13 0,0 1,-13 -13V40a13,13 0,0 1,13 -13z" />
+
+    <!-- terminal window -->
+    <path
+        android:pathData="M36,24h36a13,13 0,0 1,13 13v34a13,13 0,0 1,-13 13H36a13,13 0,0 1,-13 -13V37a13,13 0,0 1,13 -13z"
+        android:strokeColor="#6193C5FD"
+        android:strokeWidth="1.2">
+        <linearGradient
+            android:startX="54"
+            android:startY="24"
+            android:endX="54"
+            android:endY="84"
+            android:type="linear">
+            <item android:offset="0" android:color="#FF172747" />
+            <item android:offset="1" android:color="#FF0A1224" />
+        </linearGradient>
+    </path>
+
+    <!-- title bar with rounded top corners -->
+    <path android:pathData="M23,38 L23,37 A13,13 0,0 1,36 24 L72,24 A13,13 0,0 1,85 37 L85,38 Z">
+        <linearGradient
+            android:startX="54"
+            android:startY="24"
+            android:endX="54"
+            android:endY="38"
+            android:type="linear">
+            <item android:offset="0" android:color="#FF243B63" />
+            <item android:offset="1" android:color="#FF1B2E50" />
+        </linearGradient>
+    </path>
+    <path
+        android:pathData="M23,38 L85,38"
+        android:strokeColor="#2E60A5FA"
+        android:strokeWidth="1" />
+
+    <!-- window traffic lights -->
+    <path
+        android:fillColor="#EBF87171"
+        android:pathData="M31,28.8a2.2,2.2 0,1 0,0 4.4a2.2,2.2 0,1 0,0 -4.4z" />
+    <path
+        android:fillColor="#EBFBBF24"
+        android:pathData="M38.5,28.8a2.2,2.2 0,1 0,0 4.4a2.2,2.2 0,1 0,0 -4.4z" />
+    <path
+        android:fillColor="#EB34D399"
+        android:pathData="M46,28.8a2.2,2.2 0,1 0,0 4.4a2.2,2.2 0,1 0,0 -4.4z" />
+
+    <!-- prompt chevron glow + foreground -->
+    <path
+        android:pathData="M36,47 L48,57.5 L36,68"
+        android:strokeColor="#4738BDF8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="9.6" />
+    <path
+        android:pathData="M36,47 L48,57.5 L36,68"
+        android:strokeColor="#FF7DD3FC"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.2" />
+
+    <!-- cursor glow + foreground -->
+    <path
+        android:fillColor="#4738BDF8"
+        android:pathData="M52,64h15a2.6,2.6 0,0 1,0 5.2H52a2.6,2.6 0,0 1,0 -5.2z" />
+    <path
+        android:fillColor="#FF67E8F9"
+        android:pathData="M52,64h15a2.6,2.6 0,0 1,0 5.2H52a2.6,2.6 0,0 1,0 -5.2z" />
+
+    <!-- online badge -->
+    <path
+        android:fillColor="#FF0F1B35"
+        android:pathData="M78,68a9,9 0,1 0,0 18a9,9 0,1 0,0 -18z"
+        android:strokeColor="#7A93C5FD"
+        android:strokeWidth="1.2" />
+    <path
+        android:fillColor="#3834D399"
+        android:pathData="M78,71.8a5.2,5.2 0,1 0,0 10.4a5.2,5.2 0,1 0,0 -10.4z" />
+    <path
+        android:fillColor="#FF34D399"
+        android:pathData="M78,73.6a3.4,3.4 0,1 0,0 6.8a3.4,3.4 0,1 0,0 -6.8z" />
+</vector>
