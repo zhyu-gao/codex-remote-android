@@ -83,9 +83,9 @@ jobs:
         run: |
           test -n "$MIRROR_SSH_KEY"
           mkdir -p ~/.ssh
-          printf '%s\n' "$MIRROR_SSH_KEY" > ~/.ssh/mirror_key
+          echo "$MIRROR_SSH_KEY" | base64 -d > ~/.ssh/mirror_key
           chmod 600 ~/.ssh/mirror_key
-          ssh-keyscan -p 22 115.159.41.122 >> ~/.ssh/known_hosts 2>/dev/null || true
-          scp -i ~/.ssh/mirror_key -o StrictHostKeyChecking=yes out/CodexRemote-*.apk out/SHA256SUMS.txt root@115.159.41.122:/srv/codex-apk-dist/
-          ssh -i ~/.ssh/mirror_key -o StrictHostKeyChecking=yes root@115.159.41.122 "chmod 644 /srv/codex-apk-dist/*"
+          ssh-keygen -y -f ~/.ssh/mirror_key > /dev/null
+          scp -i ~/.ssh/mirror_key -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new out/CodexRemote-*.apk out/SHA256SUMS.txt root@115.159.41.122:/srv/codex-apk-dist/
+          ssh -i ~/.ssh/mirror_key -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new root@115.159.41.122 "chmod 644 /srv/codex-apk-dist/*"
           rm -f ~/.ssh/mirror_key
