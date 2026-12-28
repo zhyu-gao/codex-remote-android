@@ -62,6 +62,7 @@ import com.codex.remote.net.RemoteBridge
 import com.codex.remote.notify.AppVisibility
 import com.codex.remote.notify.Notifier
 import com.codex.remote.protocol.*
+import com.codex.remote.settings.SettingsRepo
 import com.codex.remote.ui.components.ImageViewerDialog
 import com.codex.remote.ui.components.MarkdownText
 import com.codex.remote.ui.components.PromptDialog
@@ -185,6 +186,56 @@ class ChatController(
     var promptModalPrompt by mutableStateOf<JsonObject?>(null)
     var showUnlockDialog by mutableStateOf<String?>(null)
     var scrollTick by mutableIntStateOf(0)
+    var predictionText by mutableStateOf("")
+        private set
+    private val settingsRepo = SettingsRepo.get(appContext)
+    private val requestedPredictionKeys = HashSet<String>()
+    private var predictionUnsupported = false
+    private var predictionJob: Job? = null
+
+    fun applyPrediction() {
+        val text = predictionText.trim()
+        if (text.isNotEmpty()) {
+            onInputChange(text)
+            predictionText = ""
+        }
+    }
+
+    private fun clearPrediction() {
+        predictionJob?.cancel()
+        predictionJob = null
+        predictionText = ""
+    }
+
+    private fun maybeFetchPrediction() {
+        if (closed || predictionUnsupported || !settingsRepo.predictionsEnabled) return
+        if (!initialLoaded || !bridge.connected.value || !online || isRunning) return
+        if (inputText.isNotEmpty() || pendingImages.isNotEmpty()) return
+        val dev = bridge.getDevice(deviceId) ?: return
+        if (dev.kind != "cockpit") return
+        val lastMsg = messages.lastOrNull() ?: return
+        if (lastMsg.isUser) return
+        val key = lastMsg.id
+        if (key.isEmpty() || requestedPredictionKeys.contains(key) || predictionJob?.isActive == true) return
+        requestedPredictionKeys.add(key)
+        predictionJob = scope.launch {
+            try {
+                val res = bridge.rawCommand(
+                    deviceId, instanceId(), sessionId,
+                    action = "getPrediction", timeoutMs = 20_000,
+                ).await()
+                if (closed || isRunning || inputText.isNotEmpty()) return@launch
+                if (messages.lastOrNull()?.id != key) return@launch
+                val suggestion = res.strOrNull("suggestion")?.trim().orEmpty()
+                if (suggestion.isNotEmpty()) predictionText = suggestion
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("暂未支持") || msg.contains("不支持")) {
+                    predictionUnsupported = true
+                }
+            }
+        }
+    }
 
     var accountLabel by mutableStateOf("自动选择")
     var accountNote by mutableStateOf("仅本会话生效")
@@ -265,6 +316,7 @@ class ChatController(
 
     fun dispose() {
         closed = true
+        predictionJob?.cancel()
         pollJob?.cancel()
         scope.cancel()
     }
@@ -588,6 +640,9 @@ class ChatController(
             val wasRunning = isRunning
             val nowRunning = result.bool("running") ?: (buffer.detail?.bool("running") == true)
             isRunning = nowRunning
+            if (nowRunning) {
+                clearPrediction()
+            }
             queued = result.arr("queued")?.mapNotNull { it as? JsonObject } ?: emptyList()
             val nextTurnId = result.str("turnId")
             if ((nowRunning || (wasRunning && !nowRunning)) && System.currentTimeMillis() - lastSyncAt > 3500) {
@@ -597,6 +652,16 @@ class ChatController(
                 syncLatest()
             }
             currentTurnId = nextTurnId
+            if (!nowRunning && initialLoaded) {
+                if (wasRunning) {
+                    scope.launch {
+                        delay(700)
+                        maybeFetchPrediction()
+                    }
+                } else {
+                    maybeFetchPrediction()
+                }
+            }
         } catch (e: Exception) {
             if (!closed) promptNotice = e.message ?: ""
         } finally {
@@ -619,6 +684,7 @@ class ChatController(
         if (!bridge.connected.value) { sendStatus = "连接未就绪，请稍候"; return }
         val optId = "local-opt-" + System.currentTimeMillis() + "-" + optimisticItems.size
         optimisticItems.add(OptimisticItem(localId = optId, text = text.ifEmpty { "[图片]" }, baseCount = messages.size))
+        clearPrediction()
         onInputChange("")
         pendingImages = emptyList()
         renderBuffer(false)
@@ -676,6 +742,7 @@ class ChatController(
                 call.await()
                 if (closed) return@launch
                 sending = false
+                clearPrediction()
                 onInputChange("")
                 pendingImages = emptyList()
                 sendStatus = "已加入排队，将在当前任务结束后发送"
@@ -716,6 +783,7 @@ class ChatController(
                 call.await()
                 if (closed) return@launch
                 sending = false
+                clearPrediction()
                 onInputChange("")
                 pendingImages = emptyList()
                 sendStatus = "已插入当前任务"
@@ -1300,10 +1368,50 @@ fun ChatScreen(
                                 )
                             }
                         }
+                        val predictionsEnabled by remember { SettingsRepo.get(context) }.predictionsFlow.collectAsStateWithLifecycle()
+                        val activeSuggestion = if (predictionsEnabled && !controller.isRunning && controller.inputText.isEmpty() && controller.pendingImages.isEmpty()) {
+                            controller.predictionText
+                        } else ""
                         OutlinedTextField(
                             value = controller.inputText,
                             onValueChange = { controller.onInputChange(it) },
-                            placeholder = { Text(if (controller.isRunning) "输入消息，插入或排队…" else "继续对话…", fontSize = 14.sp, color = TextMuted) },
+                            placeholder = {
+                                if (activeSuggestion.isNotEmpty()) {
+                                    Text(
+                                        activeSuggestion,
+                                        fontSize = 13.5.sp,
+                                        color = TextMuted.copy(alpha = 0.78f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else {
+                                    Text(
+                                        if (controller.isRunning) "输入消息，插入或排队…" else "继续对话…",
+                                        fontSize = 14.sp,
+                                        color = TextMuted,
+                                    )
+                                }
+                            },
+                            trailingIcon = if (activeSuggestion.isNotEmpty()) {
+                                {
+                                    Surface(
+                                        shape = PillShape,
+                                        color = StatusBlueBg,
+                                        border = BorderStroke(1.dp, StatusBlueBorder),
+                                        modifier = Modifier
+                                            .padding(end = 6.dp)
+                                            .clickable { controller.applyPrediction() },
+                                    ) {
+                                        Text(
+                                            "填入",
+                                            fontSize = 11.sp,
+                                            color = PrimaryBlue,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            } else null,
                             modifier = Modifier.weight(1f).heightIn(min = 46.dp, max = 150.dp),
                             shape = RoundedCornerShape(23.dp),
                             maxLines = 5,

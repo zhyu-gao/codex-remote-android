@@ -48,6 +48,7 @@ fun SettingsScreen(
     val devices by bridge.devices.collectAsStateWithLifecycle()
     val theme by settings.themeFlow.collectAsStateWithLifecycle()
     val fontMode by settings.chatFontScaleFlow.collectAsStateWithLifecycle()
+    val predictionsEnabled by settings.predictionsFlow.collectAsStateWithLifecycle()
     var lock by remember { mutableStateOf(settings.appLockEnabled) }
     var secure by remember { mutableStateOf(settings.secureScreen) }
     var dnd by remember { mutableStateOf(settings.dndEnabled) }
@@ -215,6 +216,16 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                    Spacer(Modifier.height(8.dp))
+                    SwitchRow(
+                        title = "自动推荐下一句",
+                        subtitle = "回合结束后在输入框内显示浅灰推荐提示，点「填入」一键使用（消耗一次低推理请求，需 Cockpit v1.7.4+）",
+                        checked = predictionsEnabled,
+                        onCheckedChange = { settings.predictionsEnabled = it },
+                    )
                 }
             }
 

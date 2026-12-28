@@ -7,6 +7,7 @@ class SettingsRepo(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("codex_remote_settings", Context.MODE_PRIVATE)
     val themeFlow = kotlinx.coroutines.flow.MutableStateFlow(prefs.getString(KEY_THEME, "light") ?: "light")
     val chatFontScaleFlow = kotlinx.coroutines.flow.MutableStateFlow(prefs.getString(KEY_CHAT_FONT_SCALE, "normal") ?: "normal")
+    val predictionsFlow = kotlinx.coroutines.flow.MutableStateFlow(prefs.getBoolean(KEY_PREDICTIONS_ENABLED, true))
 
     var themeMode: String
         get() = prefs.getString(KEY_THEME, "light") ?: "light"
@@ -20,6 +21,13 @@ class SettingsRepo(context: Context) {
         set(value) {
             prefs.edit().putString(KEY_CHAT_FONT_SCALE, value).apply()
             chatFontScaleFlow.value = value
+        }
+
+    var predictionsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PREDICTIONS_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PREDICTIONS_ENABLED, value).apply()
+            predictionsFlow.value = value
         }
 
     var appLockEnabled: Boolean
@@ -115,6 +123,7 @@ class SettingsRepo(context: Context) {
     companion object {
         private const val KEY_THEME = "theme_mode"
         private const val KEY_CHAT_FONT_SCALE = "chat_font_scale"
+        private const val KEY_PREDICTIONS_ENABLED = "predictions_enabled"
         private const val KEY_APP_LOCK = "app_lock"
         private const val KEY_SECURE_SCREEN = "secure_screen"
         private const val KEY_LAST_UNLOCK = "last_unlock_at"
