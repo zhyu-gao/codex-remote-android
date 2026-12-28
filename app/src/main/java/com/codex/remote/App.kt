@@ -10,7 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 class AppContainer(app: Application) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val auth = AuthRepo(app)
-    val bridge = RemoteBridge(auth, appScope)
+    val bridge = RemoteBridge(auth, appScope, app)
 }
 
 class App : Application() {

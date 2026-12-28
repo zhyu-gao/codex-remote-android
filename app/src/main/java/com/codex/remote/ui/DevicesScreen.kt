@@ -91,6 +91,7 @@ fun DevicesScreen(
     val devices by bridge.devices.collectAsStateWithLifecycle()
     val connected by bridge.connected.collectAsStateWithLifecycle()
     val reconnecting by bridge.reconnecting.collectAsStateWithLifecycle()
+    val syncing by bridge.syncing.collectAsStateWithLifecycle()
     val pendingMap by bridge.pendingPrompts.collectAsStateWithLifecycle()
     val prefs = remember { context.getSharedPreferences("codex_remote_prefs", Context.MODE_PRIVATE) }
     var username by remember { mutableStateOf("") }
@@ -287,8 +288,11 @@ fun DevicesScreen(
 
                 item(key = "channel-status") {
                     val label = when {
+                        connected && syncing -> "加密通道已连接 · 同步最新会话中…"
                         connected -> "加密通道已连接"
+                        reconnecting && devices.isNotEmpty() -> "正在重连…（当前展示本地缓存）"
                         reconnecting -> "连接中断，正在自动重连…"
+                        devices.isNotEmpty() -> "正在连接…（先展示本地缓存）"
                         else -> "正在连接远程控制通道…"
                     }
                     val color = if (connected) SuccessGreen else WarnAmber

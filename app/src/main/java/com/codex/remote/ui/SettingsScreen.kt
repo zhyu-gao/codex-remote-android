@@ -492,7 +492,7 @@ fun SettingsScreen(
                 TextButton(onClick = {
                     confirmLogout = false
                     scope.launch {
-                        bridge.stop()
+                        bridge.stop(clearCachedDevices = true)
                         auth.logout()
                         onLogout()
                     }

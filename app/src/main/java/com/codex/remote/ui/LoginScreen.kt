@@ -69,10 +69,13 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
     }
 
     LaunchedEffect(Unit) {
-        bridge.stop()
         val ok = auth.checkSession()
         checking = false
-        if (ok) onLoginSuccess()
+        if (ok) {
+            onLoginSuccess()
+        } else {
+            bridge.stop(clearCachedDevices = true)
+        }
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = BgLight) {

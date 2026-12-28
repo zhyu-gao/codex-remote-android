@@ -58,7 +58,9 @@ private class Link(
 class RemoteBridge(
     private val auth: AuthRepo,
     private val parentScope: CoroutineScope,
+    context: android.content.Context? = null,
 ) {
+    private val cachePrefs = context?.applicationContext?.getSharedPreferences("codex_remote_cache", android.content.Context.MODE_PRIVATE)
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]) + dispatcher)
 
@@ -68,6 +70,9 @@ class RemoteBridge(
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
 
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
+
     private val _events = MutableSharedFlow<JsonObject>(extraBufferCapacity = 128)
     val events = _events.asSharedFlow()
 
@@ -76,6 +81,47 @@ class RemoteBridge(
 
     private val _pendingPrompts = MutableStateFlow<Map<String, List<JsonObject>>>(emptyMap())
     val pendingPrompts: StateFlow<Map<String, List<JsonObject>>> = _pendingPrompts.asStateFlow()
+
+    private val lastSnapshotDigests = HashMap<String, String>()
+    private var lastCacheWriteAt = 0L
+
+    private fun loadCachedDevices() {
+        val raw = cachePrefs?.getString(KEY_CACHED_DEVICES, null).orEmpty()
+        if (raw.isBlank() || rawDevices.isNotEmpty()) return
+        val parsed = runCatching { appJson.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return
+        val list = parsed.mapNotNull { it as? JsonObject }
+        if (list.isNotEmpty()) {
+            rawDevices = list
+            emitState()
+        }
+    }
+
+    private fun persistCache(force: Boolean = false) {
+        val prefs = cachePrefs ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastCacheWriteAt < 8_000L) return
+        lastCacheWriteAt = now
+        val compact = JsonArray(
+            rawDevices.map { dev ->
+                val slim = LinkedHashMap<String, JsonElement>()
+                for ((k, v) in dev) {
+                    if (k != "snapshot") slim[k] = v
+                }
+                JsonObject(slim)
+            }
+        )
+        runCatching {
+            val encoded = compact.toString()
+            if (encoded.length <= 1_500_000) {
+                prefs.edit().putString(KEY_CACHED_DEVICES, encoded).apply()
+            }
+        }
+    }
+
+    private fun clearCache() {
+        lastCacheWriteAt = 0L
+        cachePrefs?.edit()?.remove(KEY_CACHED_DEVICES)?.apply()
+    }
 
     fun setSessionPrompts(deviceId: String, sessionId: String, prompts: List<JsonObject>) {
         val key = promptKey(deviceId, sessionId)
@@ -169,6 +215,14 @@ class RemoteBridge(
     private var currentSocketOpen = false
     private var connecting = false
 
+    init {
+        scope.launch {
+            if (auth.getToken().isNotEmpty()) {
+                loadCachedDevices()
+            }
+        }
+    }
+
     fun start() {
         scope.launch { startOnScope() }
     }
@@ -205,9 +259,10 @@ class RemoteBridge(
                     connecting = false
                     currentSocketOpen = true
                     _reconnecting.value = false
-                    rawDevices = emptyList()
+                    _syncing.value = true
                     _connected.value = true
-                    wsSendJson(buildJsonObject { put("type", "phone.refresh") })
+                    // Ask gateway for fresh presence; encrypted phone.refresh runs once peers join.
+                    wsSendJson(buildJsonObject { put("type", "refresh") })
                 }
             }
 
@@ -241,7 +296,8 @@ class RemoteBridge(
         ws = null
         for (id in links.keys.toList()) dropLink(id)
         links.clear()
-        rawDevices = emptyList()
+        lastSnapshotDigests.clear()
+        _syncing.value = false
         _connected.value = false
         rejectAllPending("连接中断，正在重连…")
         emitState()
@@ -258,7 +314,7 @@ class RemoteBridge(
         }
     }
 
-    fun stop() {
+    fun stop(clearCachedDevices: Boolean = false) {
         scope.launch {
             running = false
             connecting = false
@@ -267,10 +323,15 @@ class RemoteBridge(
             ws = null
             currentSocketOpen = false
             _reconnecting.value = false
+            _syncing.value = false
             try { old?.close(1000, "stop") } catch (_: Exception) {}
             for (id in links.keys.toList()) dropLink(id)
             links.clear()
-            rawDevices = emptyList()
+            lastSnapshotDigests.clear()
+            if (clearCachedDevices) {
+                rawDevices = emptyList()
+                clearCache()
+            }
             _pendingPrompts.value = emptyMap()
             _connected.value = false
             rejectAllPending("已退出连接")
@@ -282,8 +343,13 @@ class RemoteBridge(
         scope.launch {
             isForeground = true
             if (auth.getToken().isEmpty()) return@launch
+            if (rawDevices.isEmpty()) loadCachedDevices()
             if (ws == null || !currentSocketOpen) startOnScope()
-            else wsSendJson(buildJsonObject { put("type", "refresh") })
+            else {
+                _syncing.value = true
+                wsSendJson(buildJsonObject { put("type", "refresh") })
+                sendInner(buildJsonObject { put("type", "phone.refresh") })
+            }
             emitEvent(buildJsonObject { put("type", "local.appShow") })
         }
     }
@@ -291,6 +357,7 @@ class RemoteBridge(
     fun onAppHide() {
         scope.launch {
             isForeground = false
+            persistCache(force = true)
             if (!monitorMode) {
                 reconnectJob?.cancel()
                 _reconnecting.value = false
@@ -310,7 +377,11 @@ class RemoteBridge(
 
     fun refresh() {
         scope.launch {
-            if (currentSocketOpen) wsSendJson(buildJsonObject { put("type", "refresh") })
+            if (currentSocketOpen) {
+                _syncing.value = true
+                wsSendJson(buildJsonObject { put("type", "refresh") })
+                sendInner(buildJsonObject { put("type", "phone.refresh") })
+            }
         }
     }
 
@@ -322,6 +393,7 @@ class RemoteBridge(
         val l = links.remove(id)
         l?.readyTimer?.cancel()
         l?.retryTimer?.cancel()
+        lastSnapshotDigests.keys.removeAll { it.startsWith("$id|") }
     }
 
     private fun clearLinkTimers(l: Link) {
@@ -469,10 +541,24 @@ class RemoteBridge(
     }
 
     private fun handleSnapshotLike(msg: JsonObject, dev: JsonObject, id: String) {
+        _syncing.value = false
         val caps = agentCapabilities(msg)
         if (dev.obj("snapshot") == null && caps.delta) {
             sendInner(buildJsonObject { put("type", "phone.subscribe"); put("deviceId", id); put("delta", true) })
         }
+        val iid = msg.str("instanceId").ifEmpty { "__default__" }
+        val digestKey = "$id|$iid"
+        val digest = buildString {
+            append(msg.bool("recentUnavailable") == true)
+            append('|')
+            append(msg.arr("projects")?.toString() ?: "")
+            append('|')
+            append(msg.arr("recent")?.toString() ?: "")
+        }
+        if (lastSnapshotDigests[digestKey] == digest && dev.obj("snapshot") != null) {
+            return
+        }
+        lastSnapshotDigests[digestKey] = digest
         val previousProjects = HashMap<String, JsonObject>()
         for (p in dev.arr("projects") ?: emptyList()) (p as? JsonObject)?.let { previousProjects[it.str("id")] = it }
 
@@ -506,7 +592,7 @@ class RemoteBridge(
             put("delta", caps.delta)
         }
         val inst = buildJsonObject {
-            put("id", msg.str("instanceId").ifEmpty { "__default__" })
+            put("id", iid)
             put("online", true)
             put("projects", projectsOut)
             put("recent", msg.arr("recent") ?: JsonArray(emptyList()))
@@ -514,7 +600,6 @@ class RemoteBridge(
         }
         val devMap = LinkedHashMap<String, JsonElement>(dev)
         val existingInstances = (dev.arr("instances") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
-        val iid = inst.str("id")
         val mergedInstances = existingInstances.filter { it.str("id") != iid }.toMutableList()
         mergedInstances.add(0, inst)
         devMap["snapshot"] = msg
@@ -527,6 +612,7 @@ class RemoteBridge(
         val updatedDev = JsonObject(devMap)
         rawDevices = rawDevices.map { if (it.str("id") == id) updatedDev else it }
         emitState()
+        persistCache()
     }
 
     private fun sendInner(msg: JsonObject) {
@@ -694,6 +780,7 @@ class RemoteBridge(
     }
 
     companion object {
+        private const val KEY_CACHED_DEVICES = "cached_devices_v1"
         fun promptKey(deviceId: String, sessionId: String): String = "$deviceId|$sessionId"
     }
 }

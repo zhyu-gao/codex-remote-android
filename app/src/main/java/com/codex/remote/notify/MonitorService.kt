@@ -141,7 +141,13 @@ class MonitorService : Service() {
                     pruneOld(notified)
                     for (dev in bridge.devices.value) {
                         if (!dev.online || dev.kind != "cockpit") continue
-                        val candidates = dev.recent.filter { it.bool("running") == true }.take(4)
+                        val candidates = dev.recent
+                            .filter { it.bool("running") == true }
+                            .filter {
+                                val sid = it.str("id")
+                                !(AppVisibility.foreground && AppVisibility.visibleChatKey == AppVisibility.key(dev.id, sid))
+                            }
+                            .take(2)
                         for (s in candidates) {
                             val sid = s.str("id")
                             if (sid.isEmpty()) continue
@@ -204,7 +210,7 @@ class MonitorService : Service() {
                 RemoteTileService.update(this)
             } catch (_: Exception) {
             }
-            delay(3500)
+            delay(if (AppVisibility.foreground) 4500 else 7000)
         }
     }
 
