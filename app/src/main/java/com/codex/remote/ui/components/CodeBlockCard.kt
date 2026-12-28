@@ -1,6 +1,7 @@
 package com.codex.remote.ui.components
 
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,9 +14,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -27,6 +26,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.codex.remote.markdown.CodeTokenizer
+import com.codex.remote.ui.theme.*
+import kotlinx.coroutines.delay
+
+private const val COLLAPSE_THRESHOLD_LINES = 22
+private const val COLLAPSED_PREVIEW_LINES = 14
 
 private fun languageLabel(normalized: String): String = when (normalized) {
     "text" -> "CODE"
@@ -79,54 +83,137 @@ fun CodeBlockCard(
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val dark = LocalDarkTheme.current
+    val fontScale = LocalChatFontScale.current
     val normalized = remember(lang) { CodeTokenizer.normalizeLang(lang) }
     val label = remember(normalized) { languageLabel(normalized) }
     val dot = remember(normalized) { languageDotColor(normalized) }
-    val annotated = remember(code, lang) { highlightToAnnotated(code, lang) }
 
-    val bg = if (isUser) Color(0xFFFFFFFF) else Color(0xFFF8FAFC)
-    val headerBg = if (isUser) Color(0xFFEFF6FF) else Color(0xFFF1F5F9)
-    val border = if (isUser) Color(0xFFBFDBFE) else Color(0xFFE2E8F0)
-    val codeText = Color(0xFF1E293B)
+    val lines = remember(code) { code.lines() }
+    val lineCount = lines.size
+    val canCollapse = lineCount > COLLAPSE_THRESHOLD_LINES
+    var expanded by remember(code) { mutableStateOf(!canCollapse) }
+    var wrapLines by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1600)
+            copied = false
+        }
+    }
+
+    val displayedCode = remember(code, expanded, canCollapse) {
+        if (!canCollapse || expanded) code
+        else lines.take(COLLAPSED_PREVIEW_LINES).joinToString("\n")
+    }
+    val annotated = remember(displayedCode, lang, dark) { highlightToAnnotated(displayedCode, lang, dark) }
+
+    val bg = if (isUser) CodeUserBg else CodeCardBg
+    val headerBg = if (isUser) CodeUserHeaderBg else CodeCardHeaderBg
+    val border = if (isUser) CodeUserBorder else CodeCardBorder
+    val codeText = CodeCardText
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = bg,
         border = BorderStroke(1.dp, border),
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().animateContentSize(),
     ) {
         Column {
             Row(
-                modifier = Modifier.fillMaxWidth().background(headerBg).padding(start = 11.dp, end = 6.dp, top = 4.dp, bottom = 3.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerBg)
+                    .padding(start = 11.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(8.dp).background(dot, CircleShape))
                 Spacer(Modifier.width(7.dp))
-                Text(label, fontSize = 11.sp, color = Color(0xFF475569), fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp)
+                Text(
+                    label,
+                    fontSize = 11.sp,
+                    color = if (dark) Color(0xFFCBD5E1) else Color(0xFF475569),
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.2.sp,
+                )
+                if (lineCount > 1) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "$lineCount 行",
+                        fontSize = 10.sp,
+                        color = TextMuted,
+                    )
+                }
                 Spacer(Modifier.weight(1f))
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.White,
-                    border = BorderStroke(1.dp, Color(0xFFDBEAFE)),
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (wrapLines) StatusBlueBg else Color.Transparent,
+                    border = BorderStroke(1.dp, if (wrapLines) StatusBlueBorder else border),
+                    modifier = Modifier.clickable { wrapLines = !wrapLines },
+                ) {
+                    Text(
+                        if (wrapLines) "横滚" else "换行",
+                        fontSize = 10.sp,
+                        color = if (wrapLines) PrimaryBlue else TextMuted,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+                Spacer(Modifier.width(5.dp))
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (copied) StatusGreenBg else CardWhite,
+                    border = BorderStroke(1.dp, if (copied) StatusGreenText.copy(alpha = 0.4f) else StatusBlueBorder),
                     modifier = Modifier.clickable {
                         clipboard.setText(AnnotatedString(code))
+                        copied = true
                         Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
                     },
                 ) {
-                    Text("复制代码", fontSize = 10.5.sp, color = Color(0xFF2563EB), fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                    Text(
+                        if (copied) "已复制 ✓" else "复制",
+                        fontSize = 10.5.sp,
+                        color = if (copied) StatusGreenText else PrimaryBlue,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = border)
-            Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            val contentModifier = if (wrapLines) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            }
+            Box(modifier = contentModifier) {
                 SelectionContainer {
                     Text(
                         text = annotated,
                         color = codeText,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.6.sp,
-                        lineHeight = 19.sp,
-                        softWrap = false,
+                        fontSize = (12.4f * fontScale).sp,
+                        lineHeight = (18.8f * fontScale).sp,
+                        softWrap = wrapLines,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+            }
+            if (canCollapse) {
+                HorizontalDivider(thickness = 0.5.dp, color = border)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(headerBg.copy(alpha = 0.72f))
+                        .clickable { expanded = !expanded }
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (expanded) "收起代码 ▲" else "展开剩余 ${lineCount - COLLAPSED_PREVIEW_LINES} 行 ▼",
+                        fontSize = 11.sp,
+                        color = PrimaryBlue,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }

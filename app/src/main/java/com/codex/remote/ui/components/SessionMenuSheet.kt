@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -16,6 +17,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,7 +28,7 @@ import com.codex.remote.ui.theme.*
 import kotlinx.serialization.json.JsonObject
 
 /**
- * 聊天页「＋」面板：收纳快捷指令、图片、语音，以及模型、推理强度、权限、切号等会话设置。
+ * 聊天页「＋」面板：收纳快捷指令、图片、语音，以及模型、推理强度、权限、切号、导出与用量等会话设置。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,6 +51,8 @@ fun SessionMenuSheet(
     onPickImage: () -> Unit,
     onVoice: () -> Unit,
     onStop: () -> Unit,
+    onExport: (() -> Unit)? = null,
+    onOpenUsage: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -63,19 +67,19 @@ fun SessionMenuSheet(
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 14.dp),
+                .padding(bottom = 16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(4.dp).height(18.dp).background(PrimaryBlue, RoundedCornerShape(2.dp)))
+                Box(Modifier.width(4.dp).height(18.dp).clip(PillShape).background(BrandGradient))
                 Spacer(Modifier.width(8.dp))
                 Text("输入与会话", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                ActionTile("快捷指令", "常用提示词", onOpenQuick, Modifier.weight(1f))
-                ActionTile("添加图片", "最多 4 张", onPickImage, Modifier.weight(1f))
-                ActionTile("语音输入", "说话转文字", onVoice, Modifier.weight(1f))
+                ActionTile("⌘", StatusBlueBg, PrimaryBlue, "快捷指令", "常用提示词", onOpenQuick, Modifier.weight(1f))
+                ActionTile("⊞", StatusGreenBg, StatusGreenText, "添加图片", "最多 4 张", onPickImage, Modifier.weight(1f))
+                ActionTile("◎", StatusAmberBg, StatusAmberText, "语音输入", "说话转文字", onVoice, Modifier.weight(1f))
             }
 
             SectionLabel("模型")
@@ -117,8 +121,8 @@ fun SessionMenuSheet(
                 }
             }
 
-            SectionLabel("权限")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SectionLabel("权限模式")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChoiceChip(
                     label = "需确认",
                     selected = access != "full",
@@ -127,33 +131,49 @@ fun SessionMenuSheet(
                 ChoiceChip(
                     label = "完全访问",
                     selected = access == "full",
+                    activeBg = StatusAmberBg,
+                    activeFg = StatusAmberText,
+                    activeBorder = StatusAmberBorder,
                     onClick = { onSelectAccess("full") },
                 )
             }
 
-            if (accountVisible) {
-                SectionLabel("账号")
+            if (accountVisible || onExport != null || onOpenUsage != null) {
+                SectionLabel("会话操作")
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = StatusSlateBg,
-                    modifier = Modifier.fillMaxWidth().clickable { onOpenAccount() },
+                    shape = InnerCardShape,
+                    color = SurfaceElevated,
+                    border = SoftBorder,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("切换账号", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = TextMain)
-                            Text(
-                                listOf(accountLabel, accountNote).filter { it.isNotEmpty() }.joinToString(" · "),
-                                fontSize = 11.5.sp,
-                                color = TextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp),
+                    Column {
+                        if (accountVisible) {
+                            MenuRow(
+                                title = "切换账号",
+                                subtitle = listOf(accountLabel, accountNote).filter { it.isNotEmpty() }.joinToString(" · "),
+                                onClick = onOpenAccount,
+                            )
+                            if (onOpenUsage != null || onExport != null) {
+                                HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                            }
+                        }
+                        if (onOpenUsage != null) {
+                            MenuRow(
+                                title = "查看用量与请求记录",
+                                subtitle = "统计当前会话消耗与延迟",
+                                onClick = onOpenUsage,
+                            )
+                            if (onExport != null) {
+                                HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                            }
+                        }
+                        if (onExport != null) {
+                            MenuRow(
+                                title = "导出会话为 Markdown",
+                                subtitle = "通过系统分享保存或发送",
+                                onClick = onExport,
                             )
                         }
-                        Text("›", fontSize = 18.sp, color = TextMuted)
                     }
                 }
             }
@@ -161,9 +181,9 @@ fun SessionMenuSheet(
             if (isRunning) {
                 Spacer(Modifier.height(14.dp))
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFFFEF2F2),
-                    border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                    shape = InnerCardShape,
+                    color = StatusRedBg,
+                    border = BorderStroke(1.dp, StatusRedBorder),
                     modifier = Modifier.fillMaxWidth().clickable { onStop() },
                 ) {
                     Text(
@@ -183,20 +203,53 @@ fun SessionMenuSheet(
 }
 
 @Composable
+private fun MenuRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 13.dp, vertical = 11.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = TextMain)
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    subtitle,
+                    fontSize = 11.sp,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        Text("›", fontSize = 18.sp, color = SubtleChevron)
+    }
+}
+
+@Composable
 private fun ActionTile(
+    glyph: String,
+    badgeBg: Color,
+    badgeFg: Color,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFFF8FAFC),
-        border = BorderStroke(1.dp, Color(0xFFE6ECF5)),
+        shape = InnerCardShape,
+        color = SurfaceElevated,
+        border = SoftBorder,
         modifier = modifier.clickable { onClick() },
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp)) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 11.dp)) {
+            Box(
+                modifier = Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(glyph, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = badgeFg)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1)
             Spacer(Modifier.height(2.dp))
             Text(subtitle, fontSize = 10.5.sp, color = TextMuted, maxLines = 1)
         }
@@ -210,7 +263,7 @@ private fun SectionLabel(text: String) {
         fontSize = 11.5.sp,
         color = TextMuted,
         fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
+        modifier = Modifier.padding(top = 14.dp, bottom = 7.dp),
     )
 }
 
@@ -219,17 +272,21 @@ private fun ChoiceChip(
     label: String,
     selected: Boolean,
     enabled: Boolean = true,
+    activeBg: Color = PrimaryFill,
+    activeFg: Color = Color.White,
+    activeBorder: Color? = null,
     onClick: () -> Unit,
 ) {
     Surface(
         shape = PillShape,
-        color = if (selected) PrimaryBlue else StatusSlateBg,
+        color = if (selected) activeBg else StatusSlateBg,
+        border = if (selected && activeBorder != null) BorderStroke(1.dp, activeBorder) else null,
         modifier = Modifier.clickable(enabled = enabled) { onClick() },
     ) {
         Text(
             label,
             fontSize = 12.5.sp,
-            color = if (selected) Color.White else TextMain,
+            color = if (selected) activeFg else if (enabled) TextMain else DisabledContent,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

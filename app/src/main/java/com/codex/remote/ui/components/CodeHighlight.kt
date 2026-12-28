@@ -11,32 +11,60 @@ import androidx.compose.ui.text.withStyle
 import com.codex.remote.markdown.CodeTokenKind
 import com.codex.remote.markdown.CodeTokenizer
 
-internal fun codeTokenColor(kind: CodeTokenKind): Color = when (kind) {
-    CodeTokenKind.KEYWORD -> Color(0xFFCF222E)
-    CodeTokenKind.STRING -> Color(0xFF0A3069)
-    CodeTokenKind.NUMBER -> Color(0xFF0550AE)
-    CodeTokenKind.COMMENT -> Color(0xFF6E7781)
-    CodeTokenKind.FUNCTION -> Color(0xFF8250DF)
-    CodeTokenKind.TYPE -> Color(0xFF953800)
-    CodeTokenKind.ANNOTATION -> Color(0xFFB45309)
-    CodeTokenKind.TAG -> Color(0xFF116329)
-    CodeTokenKind.ATTR -> Color(0xFF0550AE)
+internal fun codeTokenColor(kind: CodeTokenKind, dark: Boolean = false): Color = if (dark) {
+    when (kind) {
+        CodeTokenKind.KEYWORD -> Color(0xFFFF7B72)
+        CodeTokenKind.STRING -> Color(0xFFA5D6FF)
+        CodeTokenKind.NUMBER -> Color(0xFF79C0FF)
+        CodeTokenKind.COMMENT -> Color(0xFF8B949E)
+        CodeTokenKind.FUNCTION -> Color(0xFFD2A8FF)
+        CodeTokenKind.TYPE -> Color(0xFFFFA657)
+        CodeTokenKind.ANNOTATION -> Color(0xFFFCD34D)
+        CodeTokenKind.TAG -> Color(0xFF7EE787)
+        CodeTokenKind.ATTR -> Color(0xFF79C0FF)
+    }
+} else {
+    when (kind) {
+        CodeTokenKind.KEYWORD -> Color(0xFFCF222E)
+        CodeTokenKind.STRING -> Color(0xFF0A3069)
+        CodeTokenKind.NUMBER -> Color(0xFF0550AE)
+        CodeTokenKind.COMMENT -> Color(0xFF6E7781)
+        CodeTokenKind.FUNCTION -> Color(0xFF8250DF)
+        CodeTokenKind.TYPE -> Color(0xFF953800)
+        CodeTokenKind.ANNOTATION -> Color(0xFFB45309)
+        CodeTokenKind.TAG -> Color(0xFF116329)
+        CodeTokenKind.ATTR -> Color(0xFF0550AE)
+    }
 }
 
-private fun codeTokenColorInt(kind: CodeTokenKind): Int = when (kind) {
-    CodeTokenKind.KEYWORD -> 0xFFCF222E.toInt()
-    CodeTokenKind.STRING -> 0xFF0A3069.toInt()
-    CodeTokenKind.NUMBER -> 0xFF0550AE.toInt()
-    CodeTokenKind.COMMENT -> 0xFF6E7781.toInt()
-    CodeTokenKind.FUNCTION -> 0xFF8250DF.toInt()
-    CodeTokenKind.TYPE -> 0xFF953800.toInt()
-    CodeTokenKind.ANNOTATION -> 0xFFB45309.toInt()
-    CodeTokenKind.TAG -> 0xFF116329.toInt()
-    CodeTokenKind.ATTR -> 0xFF0550AE.toInt()
+private fun codeTokenColorInt(kind: CodeTokenKind, dark: Boolean = false): Int = if (dark) {
+    when (kind) {
+        CodeTokenKind.KEYWORD -> 0xFFFF7B72.toInt()
+        CodeTokenKind.STRING -> 0xFFA5D6FF.toInt()
+        CodeTokenKind.NUMBER -> 0xFF79C0FF.toInt()
+        CodeTokenKind.COMMENT -> 0xFF8B949E.toInt()
+        CodeTokenKind.FUNCTION -> 0xFFD2A8FF.toInt()
+        CodeTokenKind.TYPE -> 0xFFFFA657.toInt()
+        CodeTokenKind.ANNOTATION -> 0xFFFCD34D.toInt()
+        CodeTokenKind.TAG -> 0xFF7EE787.toInt()
+        CodeTokenKind.ATTR -> 0xFF79C0FF.toInt()
+    }
+} else {
+    when (kind) {
+        CodeTokenKind.KEYWORD -> 0xFFCF222E.toInt()
+        CodeTokenKind.STRING -> 0xFF0A3069.toInt()
+        CodeTokenKind.NUMBER -> 0xFF0550AE.toInt()
+        CodeTokenKind.COMMENT -> 0xFF6E7781.toInt()
+        CodeTokenKind.FUNCTION -> 0xFF8250DF.toInt()
+        CodeTokenKind.TYPE -> 0xFF953800.toInt()
+        CodeTokenKind.ANNOTATION -> 0xFFB45309.toInt()
+        CodeTokenKind.TAG -> 0xFF116329.toInt()
+        CodeTokenKind.ATTR -> 0xFF0550AE.toInt()
+    }
 }
 
 /** Builds a Compose AnnotatedString with syntax colors for code block cards. */
-fun highlightToAnnotated(code: String, lang: String): AnnotatedString {
+fun highlightToAnnotated(code: String, lang: String, dark: Boolean = false): AnnotatedString {
     val tokens = CodeTokenizer.tokenize(code, lang)
     if (tokens.isEmpty()) return AnnotatedString(code)
     return buildAnnotatedString {
@@ -44,7 +72,7 @@ fun highlightToAnnotated(code: String, lang: String): AnnotatedString {
         for (t in tokens) {
             if (t.start < pos || t.end <= t.start || t.end > code.length) continue
             if (t.start > pos) append(code.substring(pos, t.start))
-            withStyle(SpanStyle(color = codeTokenColor(t.kind))) {
+            withStyle(SpanStyle(color = codeTokenColor(t.kind, dark))) {
                 append(code.substring(t.start, t.end))
             }
             pos = t.end
@@ -54,14 +82,14 @@ fun highlightToAnnotated(code: String, lang: String): AnnotatedString {
 }
 
 /** Builds an Android Spanned with syntax colors, used by Markwon's SyntaxHighlight hook. */
-fun highlightToSpanned(code: String, lang: String): CharSequence {
+fun highlightToSpanned(code: String, lang: String, dark: Boolean = false): CharSequence {
     val tokens = CodeTokenizer.tokenize(code, lang)
     if (tokens.isEmpty()) return code
     val sb = SpannableStringBuilder(code)
     for (t in tokens) {
         if (t.start < 0 || t.end > code.length || t.start >= t.end) continue
         sb.setSpan(
-            ForegroundColorSpan(codeTokenColorInt(t.kind)),
+            ForegroundColorSpan(codeTokenColorInt(t.kind, dark)),
             t.start,
             t.end,
             Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,

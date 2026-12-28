@@ -9,11 +9,17 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
@@ -21,9 +27,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -55,7 +64,9 @@ private sealed interface Screen {
     data class Usage(val deviceId: String, val threadId: String, val title: String) : Screen
 }
 
-class MainActivity : ComponentActivity() {
+private data class NavEntry(val screen: Screen, val depth: Int)
+
+class MainActivity : FragmentActivity() {
 
     private fun applySecureFlag() {
         val secure = SettingsRepo.get(this).secureScreen
@@ -94,6 +105,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings = remember { SettingsRepo.get(this@MainActivity) }
             val themeMode by settings.themeFlow.collectAsStateWithLifecycle()
+            val fontScaleMode by settings.chatFontScaleFlow.collectAsStateWithLifecycle()
             val systemDark = androidx.compose.ui.platform.LocalConfiguration.current.uiMode and
                 android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
             val dark = when (themeMode) {
@@ -102,9 +114,13 @@ class MainActivity : ComponentActivity() {
                 else -> false
             }
             LaunchedEffect(dark) {
-                WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = !dark
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+                window.statusBarColor = (if (dark) Color(0xFF0C1424) else Color(0xFFFCFDFF)).toArgb()
+                window.navigationBarColor = (if (dark) Color(0xFF131D31) else Color(0xFFFFFFFF)).toArgb()
             }
-            CodexTheme(dark = dark) {
+            CodexTheme(dark = dark, chatFontScale = SettingsRepo.fontScaleFactor(fontScaleMode)) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     AppNav(container)
                 }
@@ -243,67 +259,86 @@ private fun AppNav(container: AppContainer) {
         }
     }
 
-    when (top) {
-        is Screen.Login -> LoginScreen(
-            auth = container.auth, bridge = container.bridge,
-            onLoginSuccess = { navigateTo(Screen.Devices) },
-        )
-        is Screen.Devices -> DevicesScreen(
-            auth = container.auth, bridge = container.bridge,
-            onOpenProject = { did, pid, pname -> navigateTo(Screen.Sessions(did, pid, pname)) },
-            onOpenSession = { did, sid, t -> navigateTo(Screen.Chat(did, sid, t)) },
-            onOpenUsage = { did, tid, t -> navigateTo(Screen.Usage(did, tid, t)) },
-            onLogout = {
-                MonitorService.stop(context)
-                stack.clear()
-                stack.add(Screen.Login)
-            },
-            onCheckUpdate = { triggerUpdateCheck(manual = true) },
-            onOpenSettings = { navigateTo(Screen.Settings) },
-            onEnableNotifications = {
-                val missingPermission = Build.VERSION.SDK_INT >= 33 &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                val canAskAgain = !notifPermissionAsked || (context as? Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
-                if (missingPermission && canAskAgain) {
-                    notifPermissionAsked = true
-                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    try {
-                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
-                    } catch (_: Exception) {
-                        Toast.makeText(context, "请到系统设置中开启本应用通知", Toast.LENGTH_SHORT).show()
+    val navState = NavEntry(top, stack.size)
+    AnimatedContent(
+        targetState = navState,
+        contentKey = { it.screen },
+        transitionSpec = {
+            val isAuthSwap = initialState.screen is Screen.Login || targetState.screen is Screen.Login
+            if (isAuthSwap) {
+                fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+            } else if (targetState.depth >= initialState.depth) {
+                (slideInHorizontally(tween(240)) { it / 5 } + fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally(tween(220)) { -it / 8 } + fadeOut(tween(180)))
+            } else {
+                (slideInHorizontally(tween(240)) { -it / 8 } + fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally(tween(220)) { it / 5 } + fadeOut(tween(180)))
+            }
+        },
+        label = "screen-nav",
+    ) { state ->
+        when (val screen = state.screen) {
+            is Screen.Login -> LoginScreen(
+                auth = container.auth, bridge = container.bridge,
+                onLoginSuccess = { navigateTo(Screen.Devices) },
+            )
+            is Screen.Devices -> DevicesScreen(
+                auth = container.auth, bridge = container.bridge,
+                onOpenProject = { did, pid, pname -> navigateTo(Screen.Sessions(did, pid, pname)) },
+                onOpenSession = { did, sid, t -> navigateTo(Screen.Chat(did, sid, t)) },
+                onOpenUsage = { did, tid, t -> navigateTo(Screen.Usage(did, tid, t)) },
+                onLogout = {
+                    MonitorService.stop(context)
+                    stack.clear()
+                    stack.add(Screen.Login)
+                },
+                onCheckUpdate = { triggerUpdateCheck(manual = true) },
+                onOpenSettings = { navigateTo(Screen.Settings) },
+                onEnableNotifications = {
+                    val missingPermission = Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    val canAskAgain = !notifPermissionAsked || (context as? Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+                    if (missingPermission && canAskAgain) {
+                        notifPermissionAsked = true
+                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            })
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "请到系统设置中开启本应用通知", Toast.LENGTH_SHORT).show()
+                        }
                     }
-                }
-            },
-        )
-        is Screen.Sessions -> SessionsScreen(
-            bridge = container.bridge, deviceId = top.deviceId, projectId = top.projectId, projectName = top.projectName,
-            onBack = { pop() },
-            onOpenSession = { sid, t -> navigateTo(Screen.Chat(top.deviceId, sid, t)) },
-        )
-        is Screen.Chat -> ChatScreen(
-            bridge = container.bridge, deviceId = top.deviceId, sessionId = top.sessionId, title = top.title,
-            onBack = { pop() },
-            onOpenUsage = { tid -> navigateTo(Screen.Usage(top.deviceId, tid, top.title)) },
-            onOpenSession = { did, sid, t -> navigateTo(Screen.Chat(did, sid, t)) },
-        )
-        is Screen.Usage -> UsageScreen(
-            bridge = container.bridge, deviceId = top.deviceId, threadId = top.threadId, title = top.title,
-            onBack = { pop() },
-        )
-        is Screen.Settings -> SettingsScreen(
-            auth = container.auth, bridge = container.bridge, settings = settings,
-            onBack = { pop() },
-            onCheckUpdate = { triggerUpdateCheck(manual = true) },
-            onLogout = {
-                MonitorService.stop(context)
-                stack.clear()
-                stack.add(Screen.Login)
-            },
-        )
+                },
+            )
+            is Screen.Sessions -> SessionsScreen(
+                bridge = container.bridge, deviceId = screen.deviceId, projectId = screen.projectId, projectName = screen.projectName,
+                onBack = { pop() },
+                onOpenSession = { sid, t -> navigateTo(Screen.Chat(screen.deviceId, sid, t)) },
+            )
+            is Screen.Chat -> ChatScreen(
+                bridge = container.bridge, deviceId = screen.deviceId, sessionId = screen.sessionId, title = screen.title,
+                onBack = { pop() },
+                onOpenUsage = { tid -> navigateTo(Screen.Usage(screen.deviceId, tid, screen.title)) },
+                onOpenSession = { did, sid, t -> navigateTo(Screen.Chat(did, sid, t)) },
+            )
+            is Screen.Usage -> UsageScreen(
+                bridge = container.bridge, deviceId = screen.deviceId, threadId = screen.threadId, title = screen.title,
+                onBack = { pop() },
+            )
+            is Screen.Settings -> SettingsScreen(
+                auth = container.auth, bridge = container.bridge, settings = settings,
+                onBack = { pop() },
+                onCheckUpdate = { triggerUpdateCheck(manual = true) },
+                onLogout = {
+                    MonitorService.stop(context)
+                    stack.clear()
+                    stack.add(Screen.Login)
+                },
+            )
+        }
     }
 
     statusDialog?.let { msg ->

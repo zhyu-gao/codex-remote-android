@@ -6,12 +6,20 @@ import org.json.JSONObject
 class SettingsRepo(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("codex_remote_settings", Context.MODE_PRIVATE)
     val themeFlow = kotlinx.coroutines.flow.MutableStateFlow(prefs.getString(KEY_THEME, "light") ?: "light")
+    val chatFontScaleFlow = kotlinx.coroutines.flow.MutableStateFlow(prefs.getString(KEY_CHAT_FONT_SCALE, "normal") ?: "normal")
 
     var themeMode: String
         get() = prefs.getString(KEY_THEME, "light") ?: "light"
         set(value) {
             prefs.edit().putString(KEY_THEME, value).apply()
             themeFlow.value = value
+        }
+
+    var chatFontScale: String
+        get() = prefs.getString(KEY_CHAT_FONT_SCALE, "normal") ?: "normal"
+        set(value) {
+            prefs.edit().putString(KEY_CHAT_FONT_SCALE, value).apply()
+            chatFontScaleFlow.value = value
         }
 
     var appLockEnabled: Boolean
@@ -106,6 +114,7 @@ class SettingsRepo(context: Context) {
 
     companion object {
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_CHAT_FONT_SCALE = "chat_font_scale"
         private const val KEY_APP_LOCK = "app_lock"
         private const val KEY_SECURE_SCREEN = "secure_screen"
         private const val KEY_LAST_UNLOCK = "last_unlock_at"
@@ -122,6 +131,12 @@ class SettingsRepo(context: Context) {
         private var instance: SettingsRepo? = null
         fun get(context: Context): SettingsRepo = instance ?: synchronized(this) {
             instance ?: SettingsRepo(context).also { instance = it }
+        }
+
+        fun fontScaleFactor(mode: String): Float = when (mode) {
+            "compact" -> 0.90f
+            "large" -> 1.14f
+            else -> 1.0f
         }
 
         private fun parseTime(text: String): Int? {

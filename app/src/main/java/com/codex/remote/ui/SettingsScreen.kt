@@ -1,9 +1,11 @@
 package com.codex.remote.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -12,12 +14,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codex.remote.net.AuthRepo
 import com.codex.remote.net.RemoteBridge
@@ -42,7 +46,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val devices by bridge.devices.collectAsStateWithLifecycle()
-    var theme by remember { mutableStateOf(settings.themeMode) }
+    val theme by settings.themeFlow.collectAsStateWithLifecycle()
+    val fontMode by settings.chatFontScaleFlow.collectAsStateWithLifecycle()
     var lock by remember { mutableStateOf(settings.appLockEnabled) }
     var secure by remember { mutableStateOf(settings.secureScreen) }
     var dnd by remember { mutableStateOf(settings.dndEnabled) }
@@ -55,6 +60,10 @@ fun SettingsScreen(
     var busy by remember { mutableStateOf(false) }
     var pwdDialog by remember { mutableStateOf(false) }
     var confirmUnbind by remember { mutableStateOf<String?>(null) }
+    var confirmLogout by remember { mutableStateOf(false) }
+    val appVersion = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "—"
+    }
 
     fun refreshAccount() {
         scope.launch {
@@ -71,58 +80,139 @@ fun SettingsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("设置", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                        if (meName.isNotEmpty()) Text(meName, fontSize = 11.sp, color = TextMuted)
-                    }
-                },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue) } },
-                actions = {
-                    IconButton(onClick = { refreshAccount() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CardWhite),
-            )
+            Column(modifier = Modifier.background(HeaderSoftGradient)) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("设置", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                            if (meName.isNotEmpty()) Text(meName, fontSize = 11.sp, color = TextMuted)
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = PrimaryBlue)
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { refreshAccount() }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue)
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                )
+                HorizontalDivider(thickness = 1.dp, color = BorderLight)
+            }
         },
         containerColor = BgLight,
     ) { inner ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(inner).padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
         ) {
             if (status.isNotEmpty()) {
                 item {
-                    SettingsCard(title = "提示") {
-                        Text(status, fontSize = 12.5.sp, color = TextMain)
-                        TextButton(onClick = { status = "" }, modifier = Modifier.padding(top = 2.dp)) { Text("知道了", fontSize = 12.sp, color = PrimaryBlue) }
+                    Surface(
+                        shape = InnerCardShape,
+                        color = StatusBlueBg,
+                        border = BorderStroke(1.dp, StatusBlueBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                        ) {
+                            Text(status, fontSize = 12.5.sp, color = TextMain, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { status = "" }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text("关闭", fontSize = 12.sp, color = PrimaryBlue)
+                            }
+                        }
                     }
                 }
             }
 
             item {
-                SettingsCard(title = "外观") {
+                SettingsCard(title = "外观与阅读") {
                     Text("主题模式", fontSize = 13.sp, color = TextMain, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val modes = listOf("light" to "浅色", "dark" to "深色", "system" to "跟随系统")
-                        for ((value, label) in modes) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        val modes = listOf(
+                            Triple("light", "浅色", Color(0xFFFDE68A)),
+                            Triple("dark", "深色", Color(0xFF334155)),
+                            Triple("system", "跟随系统", Color(0xFF60A5FA)),
+                        )
+                        for ((value, label, dot) in modes) {
                             val sel = theme == value
                             Surface(
-                                shape = RoundedCornerShape(99.dp),
-                                color = if (sel) PrimaryBlue else StatusSlateBg,
-                                modifier = Modifier.clickable {
-                                    theme = value
-                                    settings.themeMode = value
-                                },
+                                shape = PillShape,
+                                color = if (sel) PrimaryFill else StatusSlateBg,
+                                border = if (sel) null else BorderStroke(1.dp, BorderLight),
+                                modifier = Modifier.weight(1f).clickable { settings.themeMode = value },
                             ) {
-                                Text(
-                                    label, fontSize = 12.sp,
-                                    color = if (sel) Color.White else TextMuted,
-                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                ) {
+                                    Box(Modifier.size(8.dp).background(if (sel) Color.White else dot, CircleShape))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        label,
+                                        fontSize = 12.sp,
+                                        color = if (sel) Color.White else TextMain,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                    Spacer(Modifier.height(12.dp))
+
+                    Text("对话字号", fontSize = 13.sp, color = TextMain, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        val scales = listOf("compact" to "紧凑", "normal" to "标准", "large" to "偏大")
+                        for ((value, label) in scales) {
+                            val sel = fontMode == value
+                            Surface(
+                                shape = PillShape,
+                                color = if (sel) StatusBlueBg else StatusSlateBg,
+                                border = BorderStroke(1.dp, if (sel) PrimaryBlue else BorderLight),
+                                modifier = Modifier.weight(1f).clickable { settings.chatFontScale = value },
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 7.dp),
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 12.sp,
+                                        color = if (sel) PrimaryBlue else TextMuted,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val previewFactor = SettingsRepo.fontScaleFactor(fontMode)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SurfaceElevated,
+                        border = BorderStroke(1.dp, BorderLight),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            Text(
+                                "预览：已完成模块重构并通过全部单元测试。",
+                                fontSize = (13.5f * previewFactor).sp,
+                                color = TextMain,
+                                lineHeight = (19f * previewFactor).sp,
+                            )
                         }
                     }
                 }
@@ -136,7 +226,8 @@ fun SettingsScreen(
                         checked = lock,
                         onCheckedChange = {
                             if (it && androidx.biometric.BiometricManager.from(context)
-                                    .canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK) != androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS) {
+                                    .canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK) != androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+                            ) {
                                 status = "当前设备未录入指纹或面容，无法开启应用锁"
                             } else {
                                 lock = it
@@ -145,7 +236,7 @@ fun SettingsScreen(
                             }
                         },
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = BorderLight)
+                    HorizontalDivider(thickness = 0.5.dp, color = DividerSoft, modifier = Modifier.padding(vertical = 6.dp))
                     SwitchRow(
                         title = "防截屏与隐藏最近任务预览",
                         subtitle = "避免在任务切换器中暴露会话与审批内容",
@@ -173,20 +264,49 @@ fun SettingsScreen(
                         },
                     )
                     if (dnd) {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("从", fontSize = 12.sp, color = TextMuted)
                             OutlinedTextField(
-                                value = dndStart, onValueChange = { dndStart = it; settings.dndStart = it },
-                                singleLine = true, modifier = Modifier.width(78.dp),
-                                placeholder = { Text("23:00", fontSize = 12.sp) },
+                                value = dndStart,
+                                onValueChange = { dndStart = it; settings.dndStart = it },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.width(86.dp),
+                                placeholder = { Text("23:00", fontSize = 12.sp, color = TextMuted) },
                             )
                             Text("到", fontSize = 12.sp, color = TextMuted)
                             OutlinedTextField(
-                                value = dndEnd, onValueChange = { dndEnd = it; settings.dndEnd = it },
-                                singleLine = true, modifier = Modifier.width(78.dp),
-                                placeholder = { Text("08:00", fontSize = 12.sp) },
+                                value = dndEnd,
+                                onValueChange = { dndEnd = it; settings.dndEnd = it },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.width(86.dp),
+                                placeholder = { Text("08:00", fontSize = 12.sp, color = TextMuted) },
                             )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val presets = listOf("23:00" to "08:00", "22:00" to "07:00", "00:00" to "09:00")
+                            for ((s, e) in presets) {
+                                val sel = dndStart == s && dndEnd == e
+                                Surface(
+                                    shape = PillShape,
+                                    color = if (sel) StatusBlueBg else StatusSlateBg,
+                                    modifier = Modifier.clickable {
+                                        dndStart = s; dndEnd = e
+                                        settings.dndStart = s; settings.dndEnd = e
+                                    },
+                                ) {
+                                    Text(
+                                        "$s–$e",
+                                        fontSize = 11.sp,
+                                        color = if (sel) PrimaryBlue else TextMuted,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -205,11 +325,21 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        row.str("name").ifEmpty { "未知设备" } + (if (current) "（本机）" else ""),
-                                        fontSize = 13.sp, color = TextMain, fontWeight = FontWeight.Medium,
-                                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            row.str("name").ifEmpty { "未知设备" },
+                                            fontSize = 13.sp,
+                                            color = TextMain,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (current) {
+                                            Spacer(Modifier.width(6.dp))
+                                            StatusPill("本机", StatusGreenBg, StatusGreenText)
+                                        }
+                                    }
                                     val at = row.long("at") ?: 0L
                                     if (at > 0) {
                                         Text(fmtDateTime(at), fontSize = 10.5.sp, color = TextMuted)
@@ -235,7 +365,7 @@ fun SettingsScreen(
                                     ) { Text("登出", fontSize = 12.sp, color = DangerRed) }
                                 }
                             }
-                            HorizontalDivider(thickness = 0.5.dp, color = BorderLight)
+                            HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
                         }
                     }
                     TextButton(onClick = { pwdDialog = true }, modifier = Modifier.padding(top = 4.dp)) {
@@ -250,9 +380,12 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
-                            value = pairCode, onValueChange = { pairCode = it.uppercase().take(32) },
-                            placeholder = { Text("固定码", fontSize = 12.sp) },
-                            singleLine = true, modifier = Modifier.weight(1f),
+                            value = pairCode,
+                            onValueChange = { pairCode = it.uppercase().take(32) },
+                            placeholder = { Text("固定码", fontSize = 12.sp, color = TextMuted) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f),
                         )
                         Button(
                             onClick = {
@@ -275,10 +408,19 @@ fun SettingsScreen(
                         ) { Text("绑定", fontSize = 12.5.sp) }
                     }
                     if (devices.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         for (d in devices) {
-                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(d.name, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PulsingDot(
+                                    color = if (d.online) SuccessGreen else DisabledContent,
+                                    size = 7.dp,
+                                    active = d.online,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(d.name, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 TextButton(onClick = { confirmUnbind = d.id }) { Text("解绑", fontSize = 12.sp, color = DangerRed) }
                             }
                         }
@@ -289,29 +431,43 @@ fun SettingsScreen(
             item {
                 SettingsCard(title = "关于") {
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable { onCheckUpdate() }
-                            .padding(vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BrandMark(size = 38.dp, rounded = 11.dp)
+                        Spacer(Modifier.width(11.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Codex Remote", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                            Text(auth.getBase(), fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        StatusPill("v$appVersion", StatusBlueBg, PrimaryBlue, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onCheckUpdate() }
+                            .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("检查更新", fontSize = 13.5.sp, color = TextMain, modifier = Modifier.weight(1f))
-                        Text("›", fontSize = 18.sp, color = TextMuted)
+                        Text("›", fontSize = 18.sp, color = SubtleChevron)
                     }
-                    HorizontalDivider(thickness = 0.5.dp, color = BorderLight)
+                    HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
                     Row(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            scope.launch {
-                                auth.logout()
-                                onLogout()
-                            }
-                        }.padding(vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { confirmLogout = true }
+                            .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("退出登录", fontSize = 13.5.sp, color = DangerRed, modifier = Modifier.weight(1f))
-                        Text("›", fontSize = 18.sp, color = TextMuted)
+                        Text("退出登录", fontSize = 13.5.sp, color = DangerRed, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("›", fontSize = 18.sp, color = SubtleChevron)
                     }
                 }
             }
-            item { Spacer(Modifier.height(20.dp)) }
+            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 
@@ -326,10 +482,31 @@ fun SettingsScreen(
         )
     }
 
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            containerColor = CardWhite,
+            title = { Text("退出登录", color = TextMain, fontWeight = FontWeight.Bold) },
+            text = { Text("退出后将断开远程连接、停止后台任务监听并清除本机登录凭证，确定退出吗？", color = TextMain) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLogout = false
+                    scope.launch {
+                        bridge.stop()
+                        auth.logout()
+                        onLogout()
+                    }
+                }) { Text("退出", color = DangerRed, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消", color = TextMuted) } },
+        )
+    }
+
     confirmUnbind?.let { did ->
         AlertDialog(
             onDismissRequest = { confirmUnbind = null },
-            title = { Text("解绑电脑", color = TextMain) },
+            containerColor = CardWhite,
+            title = { Text("解绑电脑", color = TextMain, fontWeight = FontWeight.Bold) },
             text = { Text("解绑后这台电脑需要重新输入固定码才能连接，确认继续？", color = TextMain) },
             confirmButton = {
                 TextButton(onClick = {
@@ -349,7 +526,7 @@ fun SettingsScreen(
                     }
                 }) { Text("确认解绑", color = DangerRed) }
             },
-            dismissButton = { TextButton(onClick = { confirmUnbind = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { confirmUnbind = null }) { Text("取消", color = TextMuted) } },
         )
     }
 }
@@ -360,11 +537,21 @@ private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> U
         shape = CardShape,
         color = CardWhite,
         border = SoftBorder,
-        modifier = Modifier.fillMaxWidth().softCardShadow(),
+        modifier = Modifier.fillMaxWidth().softCardShadow(1.5.dp),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = PrimaryBlue)
-            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .width(3.5.dp)
+                        .height(14.dp)
+                        .clip(PillShape)
+                        .background(BrandGradient),
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = PrimaryBlue)
+            }
+            Spacer(Modifier.height(11.dp))
             content()
         }
     }
@@ -393,17 +580,33 @@ private fun ChangePasswordDialog(auth: AuthRepo, onDismiss: () -> Unit, onDone: 
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("修改密码", color = TextMain) },
+        containerColor = CardWhite,
+        title = { Text("修改密码", color = TextMain, fontWeight = FontWeight.Bold) },
         text = {
             Column {
-                OutlinedTextField(value = current, onValueChange = { current = it }, label = { Text("当前密码") },
-                    visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                OutlinedTextField(
+                    value = current, onValueChange = { current = it },
+                    label = { Text("当前密码") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                )
                 Spacer(Modifier.height(6.dp))
-                OutlinedTextField(value = next, onValueChange = { next = it }, label = { Text("新密码（至少 12 位）") },
-                    visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                OutlinedTextField(
+                    value = next, onValueChange = { next = it },
+                    label = { Text("新密码（至少 12 位）") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                )
                 Spacer(Modifier.height(6.dp))
-                OutlinedTextField(value = confirm, onValueChange = { confirm = it }, label = { Text("确认新密码") },
-                    visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                OutlinedTextField(
+                    value = confirm, onValueChange = { confirm = it },
+                    label = { Text("确认新密码") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                )
                 if (error.isNotEmpty()) {
                     Text(error, fontSize = 11.5.sp, color = DangerRed, modifier = Modifier.padding(top = 6.dp))
                 }
@@ -425,8 +628,8 @@ private fun ChangePasswordDialog(auth: AuthRepo, onDismiss: () -> Unit, onDone: 
                         busy = false
                     }
                 }
-            }) { Text("保存", color = PrimaryBlue) }
+            }) { Text("保存", color = PrimaryBlue, fontWeight = FontWeight.SemiBold) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = TextMuted) } },
     )
 }

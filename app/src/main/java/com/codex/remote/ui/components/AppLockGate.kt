@@ -5,26 +5,24 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.codex.remote.settings.SettingsRepo
-import com.codex.remote.ui.theme.BgLight
-import com.codex.remote.ui.theme.BrandButtonGradient
-import com.codex.remote.ui.theme.TextMain
-import com.codex.remote.ui.theme.TextMuted
-import com.codex.remote.ui.theme.BrandMark
+import com.codex.remote.ui.theme.*
 
 /** 生物识别应用锁：解锁后 60 秒内切回不重复验证 */
 @Composable
@@ -77,26 +75,36 @@ fun AppLockGate(settings: SettingsRepo, onUnlocked: () -> Unit) {
         modifier = Modifier.fillMaxSize().background(BgLight),
         contentAlignment = Alignment.Center,
     ) {
+        Box(
+            modifier = Modifier
+                .size(280.dp)
+                .background(
+                    Brush.radialGradient(
+                        listOf(Color(0x282563EB), Color.Transparent),
+                    ),
+                    CircleShape,
+                ),
+        )
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(28.dp)) {
-            BrandMark(size = 64.dp, rounded = 20.dp)
+            BrandMark(size = 72.dp, rounded = 22.dp)
             Spacer(Modifier.height(18.dp))
-            Text("应用已锁定", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
+            Text("应用已锁定", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.height(6.dp))
-            Text("验证指纹或面容以继续", fontSize = 13.sp, color = TextMuted)
+            Text("验证指纹或面容以查看会话与审批", fontSize = 13.sp, color = TextMuted, textAlign = TextAlign.Center)
             if (error.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Text(error, fontSize = 12.sp, color = Color(0xFFDC2626))
+                Spacer(Modifier.height(12.dp))
+                StatusPill(error, StatusRedBg, StatusRedText, fontSize = 11.5.sp)
             }
-            Spacer(Modifier.height(22.dp))
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color.Transparent,
+            Spacer(Modifier.height(24.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(BrandButtonGradient)
+                    .clickable { promptKey++ }
+                    .padding(horizontal = 28.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Button(
-                    onClick = { promptKey++ },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.height(44.dp),
-                ) { Text("重新验证", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+                Text("重新验证", fontSize = 14.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
             }
         }
     }

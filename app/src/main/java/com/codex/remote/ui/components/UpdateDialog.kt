@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -149,20 +150,26 @@ fun UpdateDialog(
 
     Dialog(onDismissRequest = { if (!downloading) onDismiss() }) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             color = CardWhite,
+            border = SoftBorder,
             modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp),
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
-                Text("发现新版本 v${info.versionName}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = PrimaryBlue)
-                Spacer(Modifier.height(4.dp))
-                Text("当前版本 v$currentVersion · 更新包 $sizeMb", fontSize = 12.sp, color = TextMuted)
-                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BrandMark(size = 34.dp, rounded = 10.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("发现新版本 v${info.versionName}", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = PrimaryBlue)
+                        Text("当前 v$currentVersion · 更新包 $sizeMb", fontSize = 11.5.sp, color = TextMuted)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
 
                 Column(modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     if (info.notes.isNotEmpty()) {
                         Surface(
-                            color = Color(0xFFF8FAFC),
+                            color = SurfaceElevated,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, BorderLight),
                             modifier = Modifier.fillMaxWidth(),
@@ -171,7 +178,6 @@ fun UpdateDialog(
                         }
                         Spacer(Modifier.height(10.dp))
                     }
-                    Spacer(Modifier.height(10.dp))
                     Text("下载加速源（失败会自动切换）：", fontSize = 12.sp, color = TextMuted)
                     Spacer(Modifier.height(4.dp))
                     Row(
@@ -196,12 +202,12 @@ fun UpdateDialog(
                         Spacer(Modifier.height(12.dp))
                         LinearProgressIndicator(
                             progress = { progress },
-                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            modifier = Modifier.fillMaxWidth().height(7.dp).clip(PillShape),
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(5.dp))
                         Text(
                             "已下载 ${(progress * 100).toInt()}%" + (if (activeSource.isNotEmpty()) " · $activeSource" else ""),
-                            fontSize = 11.5.sp, color = PrimaryBlue,
+                            fontSize = 11.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium,
                         )
                     }
 
@@ -216,7 +222,8 @@ fun UpdateDialog(
                 if (downloadedFile != null && downloadedFile!!.exists() && !downloading) {
                     Button(
                         onClick = { tryInstall(downloadedFile!!) },
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
                     ) { Text("安装已下载的 v${info.versionName}", fontWeight = FontWeight.SemiBold) }
                     Spacer(Modifier.height(6.dp))
                 }
@@ -224,15 +231,16 @@ fun UpdateDialog(
                 Button(
                     onClick = { startDownloadAndInstall() },
                     enabled = !downloading,
-                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (downloadedFile != null) Color(0xFFF1F5F9) else PrimaryBlue,
+                        containerColor = if (downloadedFile != null) SurfaceSubtle else PrimaryFill,
                         contentColor = if (downloadedFile != null) TextMain else Color.White,
                     ),
                 ) {
                     Text(
                         if (downloading) "正在下载…" else if (downloadedFile != null) "重新下载安装包" else "立即下载并安装",
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
 

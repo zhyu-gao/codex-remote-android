@@ -1,9 +1,11 @@
 package com.codex.remote.ui
 
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -12,9 +14,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -50,12 +54,22 @@ import com.codex.remote.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 private data class PendingEntry(
     val sessionId: String,
     val title: String,
     val count: Int,
     val kind: String,
+)
+
+private enum class SessionFilter { ALL, RUNNING, PENDING, STARRED }
+
+private val HOME_STARTERS = listOf(
+    "查看当前项目状态与最近改动",
+    "运行测试并定位修复失败项",
+    "先制定实现计划，暂不修改文件",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,13 +94,19 @@ fun DevicesScreen(
     val pendingMap by bridge.pendingPrompts.collectAsStateWithLifecycle()
     val prefs = remember { context.getSharedPreferences("codex_remote_prefs", Context.MODE_PRIVATE) }
     var username by remember { mutableStateOf("") }
-    var confirmLogout by remember { mutableStateOf(false) }
     var quickSwitch by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var selectedId by remember { mutableStateOf(prefs.getString("selected_device_id", "").orEmpty()) }
     var refreshing by remember { mutableStateOf(false) }
-    var onlyStars by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf(SessionFilter.ALL) }
+    var keyword by remember { mutableStateOf("") }
     var stars by remember { mutableStateOf(emptyMap<String, String>()) }
     var notifEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+
+    var newDialogOpen by remember { mutableStateOf(false) }
+    var newProjectId by remember { mutableStateOf("") }
+    var newText by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
+    var createError by remember { mutableStateOf("") }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -159,10 +179,14 @@ fun DevicesScreen(
     LaunchedEffect(selected?.id) {
         val did = selected?.id
         stars = if (did != null) settings.getStars(did) else emptyMap()
+        if (newProjectId.isEmpty()) {
+            newProjectId = selected?.projects?.firstOrNull()?.str("id").orEmpty()
+        }
     }
 
     fun selectDevice(id: String) {
         selectedId = id
+        newProjectId = ""
         prefs.edit().putString("selected_device_id", id).apply()
     }
 
@@ -172,11 +196,15 @@ fun DevicesScreen(
                 TopAppBar(
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            BrandMark(size = 32.dp, rounded = 10.dp)
+                            BrandMark(size = 34.dp, rounded = 11.dp)
                             Spacer(Modifier.width(10.dp))
                             Column {
-                                Text("远程电脑", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                                if (username.isNotEmpty()) Text(username, fontSize = 11.sp, color = TextMuted)
+                                Text("Codex Remote", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                                Text(
+                                    if (username.isNotEmpty()) username else "远程会话控制台",
+                                    fontSize = 11.sp,
+                                    color = TextMuted,
+                                )
                             }
                         }
                     },
@@ -187,15 +215,52 @@ fun DevicesScreen(
                             border = BorderStroke(1.dp, StatusBlueBorder),
                             modifier = Modifier.clickable { onCheckUpdate() },
                         ) {
-                            Text("检查更新", fontSize = 11.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                            Text(
+                                "检查更新",
+                                fontSize = 11.5.sp,
+                                color = PrimaryBlue,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
                         }
-                        Spacer(Modifier.width(4.dp))
-                        IconButton(onClick = { bridge.refresh() }) { Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue) }
-                        IconButton(onClick = onOpenSettings) { Icon(Icons.Filled.Settings, contentDescription = "设置", tint = PrimaryBlue) }
+                        Spacer(Modifier.width(2.dp))
+                        IconButton(onClick = { bridge.refresh() }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "刷新", tint = PrimaryBlue)
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Filled.Settings, contentDescription = "设置", tint = PrimaryBlue)
+                        }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
                 HorizontalDivider(thickness = 1.dp, color = BorderLight)
+            }
+        },
+        floatingActionButton = {
+            val cur = selected
+            AnimatedVisibility(
+                visible = cur != null && cur.online && cur.projects.isNotEmpty(),
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .shadow(8.dp, PillShape, ambientColor = Color(0x403B4FD8), spotColor = Color(0x403B4FD8))
+                        .clip(PillShape)
+                        .background(BrandButtonGradient)
+                        .clickable {
+                            newProjectId = cur?.projects?.firstOrNull()?.str("id").orEmpty()
+                            createError = ""
+                            newDialogOpen = true
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("新会话", fontSize = 13.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         },
         containerColor = BgLight,
@@ -212,110 +277,244 @@ fun DevicesScreen(
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(vertical = 12.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 84.dp),
             ) {
-            if (!notifEnabled) {
-                item(key = "notif-banner") {
-                    NotificationBanner(onEnable = onEnableNotifications)
-                }
-            }
-
-            item(key = "channel-status") {
-                val label = when {
-                    connected -> "通道已连接"
-                    reconnecting -> "连接中断，正在自动重连…"
-                    else -> "正在连接远程控制通道…"
-                }
-                val color = if (connected) SuccessGreen else WarnAmber
-                val chipBg = if (connected) StatusGreenBg else StatusAmberBg
-                Surface(
-                    shape = PillShape,
-                    color = chipBg,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    ) {
-                        Box(modifier = Modifier.size(8.dp).background(color, CircleShape))
-                        Spacer(Modifier.width(8.dp))
-                        Text(label, fontSize = 12.sp, color = if (connected) StatusGreenText else StatusAmberText, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            if (devices.isEmpty()) "无已绑定电脑" else "已绑定 ${devices.size} 台电脑",
-                            fontSize = 11.5.sp, color = TextMuted,
-                        )
+                if (!notifEnabled) {
+                    item(key = "notif-banner") {
+                        NotificationBanner(onEnable = onEnableNotifications)
                     }
                 }
-            }
 
-            if (pendingItems.isNotEmpty()) {
-                val pendingDeviceId = selected?.id.orEmpty()
-                item(key = "pending-hub") {
-                    PendingHubCard(
-                        items = pendingItems,
-                        onOpen = { sid, title ->
-                            if (pendingDeviceId.isNotEmpty()) onOpenSession(pendingDeviceId, sid, title)
-                        },
-                    )
-                }
-            }
-
-            val cur = selected
-            if (cur != null) {
-                item(key = "device-switcher") {
-                    DeviceSwitcherCard(
-                        devices = devices,
-                        selected = cur,
-                        pendingByDevice = pendingByDevice,
-                        onSelect = { selectDevice(it) },
-                        onOpenUsage = { onOpenUsage(cur.id, "", "服务用量") },
-                        onSelectInstance = { iid ->
-                            bridge.selectInstance(cur.id, iid)
-                            settings.setInstance(cur.id, iid)
-                        },
-                    )
-                }
-                item(key = "device-content-${cur.id}-${cur.instanceId}") {
-                    DeviceContentCard(
-                        device = cur,
-                        pendingMap = pendingMap,
-                        stars = stars,
-                        onlyStars = onlyStars,
-                        onToggleOnlyStars = { onlyStars = !onlyStars },
-                        onToggleStar = { sid, title ->
-                            stars = settings.setStar(cur.id, sid, if (stars.containsKey(sid)) "" else title)
-                        },
-                        onOpenProject = { pid, pname -> onOpenProject(cur.id, pid, pname) },
-                        onOpenSession = { sid, title -> onOpenSession(cur.id, sid, title) },
-                        onQuickSwitch = { threadId, title -> quickSwitch = Triple(cur.id, threadId, title) },
-                    )
-                }
-            } else if (connected) {
-                item(key = "empty") {
+                item(key = "channel-status") {
+                    val label = when {
+                        connected -> "加密通道已连接"
+                        reconnecting -> "连接中断，正在自动重连…"
+                        else -> "正在连接远程控制通道…"
+                    }
+                    val color = if (connected) SuccessGreen else WarnAmber
+                    val chipBg = if (connected) StatusGreenBg else StatusAmberBg
                     Surface(
-                        shape = RoundedCornerShape(16.dp), color = CardWhite,
-                        border = BorderStroke(1.dp, Color(0xFFE8EDF5)),
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = PillShape,
+                        color = chipBg,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                     ) {
-                        Text(
-                            "当前账号还没有绑定在线电脑。\n请在电脑端远程控制里确认已绑定到当前账号。",
-                            fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(20.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            PulsingDot(color = color, size = 8.dp, active = connected || reconnecting)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                label,
+                                fontSize = 12.sp,
+                                color = if (connected) StatusGreenText else StatusAmberText,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                if (devices.isEmpty()) "无已绑定电脑" else "已绑定 ${devices.size} 台",
+                                fontSize = 11.5.sp,
+                                color = TextMuted,
+                            )
+                        }
+                    }
+                }
+
+                if (pendingItems.isNotEmpty()) {
+                    val pendingDeviceId = selected?.id.orEmpty()
+                    item(key = "pending-hub") {
+                        PendingHubCard(
+                            items = pendingItems,
+                            onOpen = { sid, title ->
+                                if (pendingDeviceId.isNotEmpty()) onOpenSession(pendingDeviceId, sid, title)
+                            },
                         )
                     }
                 }
-            }
 
-            item(key = "footer") {
-                val ver = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "" }
-                if (ver.isNotEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                        Text("Codex Remote v$ver", fontSize = 11.sp, color = TextMuted)
+                val cur = selected
+                if (cur != null) {
+                    val runningTotal = cur.recent.count { it.bool("running") == true }
+                    val pendingTotal = pendingByDevice[cur.id] ?: 0
+                    item(key = "device-switcher") {
+                        DeviceSwitcherCard(
+                            devices = devices,
+                            selected = cur,
+                            pendingByDevice = pendingByDevice,
+                            runningTotal = runningTotal,
+                            pendingTotal = pendingTotal,
+                            onSelect = { selectDevice(it) },
+                            onOpenUsage = { onOpenUsage(cur.id, "", "服务用量") },
+                            onSelectInstance = { iid ->
+                                bridge.selectInstance(cur.id, iid)
+                                settings.setInstance(cur.id, iid)
+                            },
+                        )
+                    }
+                    item(key = "device-content-${cur.id}-${cur.instanceId}") {
+                        DeviceContentCard(
+                            device = cur,
+                            pendingMap = pendingMap,
+                            stars = stars,
+                            filter = filter,
+                            keyword = keyword,
+                            onKeywordChange = { keyword = it },
+                            onFilterChange = { filter = it },
+                            onToggleStar = { sid, title ->
+                                stars = settings.setStar(cur.id, sid, if (stars.containsKey(sid)) "" else title)
+                            },
+                            onOpenProject = { pid, pname -> onOpenProject(cur.id, pid, pname) },
+                            onOpenSession = { sid, title -> onOpenSession(cur.id, sid, title) },
+                            onQuickSwitch = { threadId, title -> quickSwitch = Triple(cur.id, threadId, title) },
+                        )
+                    }
+                } else if (connected) {
+                    item(key = "empty") {
+                        Surface(
+                            shape = CardShape,
+                            color = CardWhite,
+                            border = SoftBorder,
+                            modifier = Modifier.fillMaxWidth().softCardShadow(2.dp),
+                        ) {
+                            EmptyStateView(
+                                glyph = "›_",
+                                title = "还没有绑定电脑",
+                                subtitle = "请在电脑端远程控制中复制固定码，前往设置绑定到当前账号。",
+                                actionLabel = "前往设置绑定",
+                                onAction = onOpenSettings,
+                            )
+                        }
                     }
                 }
-            }
+
+                item(key = "footer") {
+                    val ver = remember {
+                        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
+                    }
+                    if (ver.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Codex Remote v$ver · 端到端加密", fontSize = 11.sp, color = TextMuted)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (newDialogOpen && selected != null) {
+        val dev = selected
+        val projects = dev.projects
+        val activeProj = projects.firstOrNull { it.str("id") == newProjectId } ?: projects.firstOrNull()
+        AlertDialog(
+            onDismissRequest = { if (!creating) newDialogOpen = false },
+            containerColor = CardWhite,
+            title = { Text("发起新会话", color = TextMain, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("选择项目", fontSize = 11.5.sp, color = TextMuted, fontWeight = FontWeight.Medium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (p in projects) {
+                            val pid = p.str("id")
+                            val pname = p.str("name").ifEmpty { "未分组" }
+                            val isSel = activeProj?.str("id") == pid
+                            Surface(
+                                shape = PillShape,
+                                color = if (isSel) PrimaryFill else SurfaceSubtle,
+                                modifier = Modifier.clickable(enabled = !creating) { newProjectId = pid },
+                            ) {
+                                Text(
+                                    pname,
+                                    fontSize = 11.5.sp,
+                                    color = if (isSel) Color.White else TextMain,
+                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newText,
+                        onValueChange = { newText = it },
+                        placeholder = { Text("输入第一条指令，发送后立即开始…", fontSize = 13.sp, color = TextMuted) },
+                        enabled = !creating,
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = InnerCardShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (s in HOME_STARTERS) {
+                            Surface(
+                                shape = PillShape,
+                                color = StatusBlueBg,
+                                border = BorderStroke(1.dp, StatusBlueBorder),
+                                modifier = Modifier.clickable(enabled = !creating) { newText = s },
+                            ) {
+                                Text(
+                                    s,
+                                    fontSize = 10.5.sp,
+                                    color = PrimaryBlue,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (createError.isNotEmpty()) {
+                        Text(createError, fontSize = 12.sp, color = DangerRed)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !creating && newText.isNotBlank() && activeProj != null,
+                    onClick = {
+                        val text = newText.trim()
+                        val pid = activeProj?.str("id").orEmpty()
+                        if (text.isEmpty() || pid.isEmpty() || creating) return@TextButton
+                        creating = true
+                        createError = ""
+                        scope.launch {
+                            try {
+                                val res = bridge.rawCommand(
+                                    deviceId = dev.id,
+                                    projectId = pid,
+                                    action = "createSession",
+                                    fields = buildJsonObject { put("text", text) },
+                                    timeoutMs = 25_000,
+                                ).await()
+                                creating = false
+                                val sid = res.strOrNull("sessionId")
+                                if (!sid.isNullOrEmpty()) {
+                                    newDialogOpen = false
+                                    newText = ""
+                                    bridge.refresh()
+                                    onOpenSession(dev.id, sid, text.take(24))
+                                } else {
+                                    createError = "未返回会话编号，请刷新列表核对是否已创建"
+                                }
+                            } catch (e: Exception) {
+                                creating = false
+                                createError = (e.message ?: "创建失败") + "（请刷新核对避免重复提交）"
+                            }
+                        }
+                    },
+                ) { Text(if (creating) "创建中…" else "创建并开始", color = PrimaryBlue, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(enabled = !creating, onClick = { newDialogOpen = false }) { Text("取消", color = TextMuted) }
+            },
+        )
     }
 
     quickSwitch?.let { qs ->
@@ -324,50 +523,42 @@ fun DevicesScreen(
             onDismiss = { quickSwitch = null },
         )
     }
-
-    if (confirmLogout) {
-        AlertDialog(
-            onDismissRequest = { confirmLogout = false },
-            title = { Text("退出登录") },
-            text = { Text("退出后将断开远程连接、停止后台任务监听并清除本机登录凭证，确定退出吗？") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmLogout = false
-                    scope.launch {
-                        bridge.stop()
-                        auth.logout()
-                        onLogout()
-                    }
-                }) { Text("退出", color = DangerRed) }
-            },
-            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消") } },
-        )
-    }
 }
 
 @Composable
 private fun NotificationBanner(onEnable: () -> Unit) {
     Surface(
-        color = Color(0xFFFFF7ED),
+        color = StatusOrangeBg,
         shape = InnerCardShape,
-        border = BorderStroke(1.dp, Color(0xFFFED7AA)),
+        border = BorderStroke(1.dp, StatusOrangeBorder),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(30.dp).background(Color(0xFFFFEDD5), CircleShape), contentAlignment = Alignment.Center) {
-                Text("!", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFFC2410C))
+            Box(Modifier.size(30.dp).background(StatusOrangeIconBg, CircleShape), contentAlignment = Alignment.Center) {
+                Text("!", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = StatusOrangeAccent)
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text("通知提醒未开启", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF9A3412))
+                Text("通知提醒未开启", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = StatusOrangeText)
                 Spacer(Modifier.height(2.dp))
-                Text("开启后，任务完成和需要审批时会弹窗提醒", fontSize = 11.5.sp, color = Color(0xFF7C2D12))
+                Text("开启后，任务完成和需要审批时会弹窗提醒", fontSize = 11.5.sp, color = StatusOrangeSubText)
             }
-            Surface(shape = PillShape, color = Color.White, border = BorderStroke(1.dp, Color(0xFFFED7AA)), modifier = Modifier.clickable { onEnable() }) {
-                Text("去开启", fontSize = 12.sp, color = Color(0xFFC2410C), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+            Surface(
+                shape = PillShape,
+                color = CardWhite,
+                border = BorderStroke(1.dp, StatusOrangeBorder),
+                modifier = Modifier.clickable { onEnable() },
+            ) {
+                Text(
+                    "去开启",
+                    fontSize = 12.sp,
+                    color = StatusOrangeAccent,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                )
             }
         }
     }
@@ -389,37 +580,50 @@ private fun PendingHubCard(
         Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(28.dp).background(Color(0xFFFEF3C7), CircleShape),
+                    Modifier.size(28.dp).background(StatusAmberBadgeBg, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) { Text("!", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = StatusAmberText) }
                 Spacer(Modifier.width(9.dp))
-                Text("待你处理（$total）", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF92400E))
+                Text("待你处理（$total）", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = StatusAmberStrongText)
                 Spacer(Modifier.weight(1f))
-                StatusPill("点击直达", Color(0xFFFEF3C7), StatusAmberText, fontSize = 10.5.sp)
+                StatusPill("点击直达", StatusAmberBadgeBg, StatusAmberText, fontSize = 10.5.sp)
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(7.dp))
             shown.forEachIndexed { i, entry ->
                 Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable { onOpen(entry.sessionId, entry.title) }
-                        .background(Color.White.copy(alpha = 0.62f))
+                        .background(StatusAmberRowBg)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        entry.title, fontSize = 13.sp, color = TextMain, fontWeight = FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        entry.title,
+                        fontSize = 13.sp,
+                        color = TextMain,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
                     StatusPill(
                         "${if (entry.kind == "questions") "待回答" else "待审批"} ${entry.count}",
-                        Color(0xFFFEF3C7), StatusAmberText,
+                        StatusAmberBadgeBg,
+                        StatusAmberText,
                     )
                 }
                 if (i < shown.lastIndex) Spacer(Modifier.height(5.dp))
             }
             if (items.size > shown.size) {
-                Text("另有 ${items.size - shown.size} 个会话待处理", fontSize = 11.sp, color = StatusAmberText, modifier = Modifier.padding(top = 6.dp))
+                Text(
+                    "另有 ${items.size - shown.size} 个会话待处理",
+                    fontSize = 11.sp,
+                    color = StatusAmberText,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
         }
     }
@@ -430,68 +634,99 @@ private fun DeviceSwitcherCard(
     devices: List<DeviceInfo>,
     selected: DeviceInfo,
     pendingByDevice: Map<String, Int>,
+    runningTotal: Int,
+    pendingTotal: Int,
     onSelect: (String) -> Unit,
     onOpenUsage: () -> Unit,
     onSelectInstance: (String) -> Unit,
 ) {
     Surface(
-        shape = CardShape, color = CardWhite,
+        shape = CardShape,
+        color = CardWhite,
         border = SoftBorder,
         modifier = Modifier.fillMaxWidth().softCardShadow(3.dp),
     ) {
         Column {
             Box(
-                modifier = Modifier.fillMaxWidth().background(
-                    if (selected.online) HeroGradient
-                    else Brush.linearGradient(listOf(Color(0xFF64748B), Color(0xFF475569))),
-                ).padding(horizontal = 15.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (selected.online) HeroGradient else OfflineHeroGradient)
+                    .padding(horizontal = 15.dp, vertical = 14.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(13.dp))
-                            .background(Color.White.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("›_", fontSize = 20.sp, color = Color(0xFF93C5FD), fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.width(11.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            selected.name, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(7.dp).background(
-                                    if (selected.online) Color(0xFF6EE7B7) else Color(0xFFCBD5E1), CircleShape,
-                                ),
-                            )
-                            Spacer(Modifier.width(5.dp))
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("›_", fontSize = 20.sp, color = Color(0xFF93C5FD), fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                if (selected.online) "在线" else "离线",
-                                fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.92f),
+                                selected.name,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.width(7.dp))
-                            Surface(shape = RoundedCornerShape(6.dp), color = Color.White.copy(alpha = 0.18f)) {
+                            Spacer(Modifier.height(5.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                PulsingDot(
+                                    color = if (selected.online) Color(0xFF6EE7B7) else Color(0xFFCBD5E1),
+                                    size = 7.dp,
+                                    active = selected.online,
+                                )
+                                Spacer(Modifier.width(6.dp))
                                 Text(
-                                    if (selected.kind == "cockpit") "Cockpit" else "Agent",
-                                    fontSize = 10.sp, color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    if (selected.online) "在线" else "离线",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.White.copy(alpha = 0.92f),
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Surface(shape = RoundedCornerShape(6.dp), color = Color.White.copy(alpha = 0.18f)) {
+                                    Text(
+                                        if (selected.kind == "cockpit") "Cockpit" else "Agent",
+                                        fontSize = 10.sp,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (selected.online && selected.accountBridge) {
+                            Surface(
+                                shape = PillShape,
+                                color = Color.White.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                modifier = Modifier.clickable { onOpenUsage() },
+                            ) {
+                                Text(
+                                    "用量 ›",
+                                    fontSize = 12.sp,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                                 )
                             }
                         }
                     }
-                    if (selected.online && selected.accountBridge) {
-                        Surface(
-                            shape = PillShape, color = Color.White.copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                            modifier = Modifier.clickable { onOpenUsage() },
+
+                    if (selected.online) {
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                "用量", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                            )
+                            HeroStatTile("运行中", "$runningTotal", if (runningTotal > 0) Color(0xFF6EE7B7) else Color.White, Modifier.weight(1f))
+                            HeroStatTile("待处理", "$pendingTotal", if (pendingTotal > 0) Color(0xFFFDE68A) else Color.White, Modifier.weight(1f))
+                            HeroStatTile("项目", "${selected.projects.size}", Color.White, Modifier.weight(1f))
+                            HeroStatTile("会话", "${selected.recent.size}", Color.White, Modifier.weight(1f))
                         }
                     }
                 }
@@ -510,7 +745,7 @@ private fun DeviceSwitcherCard(
                                 val sel = d.id == selected.id
                                 Surface(
                                     shape = PillShape,
-                                    color = if (sel) PrimaryBlue else Color(0xFFF1F5F9),
+                                    color = if (sel) PrimaryFill else SurfaceSubtle,
                                     border = if (sel) null else BorderStroke(1.dp, BorderLight),
                                     modifier = Modifier.clickable { onSelect(d.id) },
                                 ) {
@@ -520,24 +755,28 @@ private fun DeviceSwitcherCard(
                                     ) {
                                         Box(
                                             Modifier.size(6.dp).background(
-                                                if (d.online) (if (sel) Color.White else SuccessGreen) else Color(0xFF94A3B8),
+                                                if (d.online) (if (sel) Color.White else SuccessGreen) else DisabledContent,
                                                 CircleShape,
                                             ),
                                         )
                                         Spacer(Modifier.width(5.dp))
                                         Text(
-                                            d.name, fontSize = 12.sp,
+                                            d.name,
+                                            fontSize = 12.sp,
                                             color = if (sel) Color.White else TextMain,
                                             fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.widthIn(max = 130.dp),
                                         )
                                         val badge = pendingByDevice[d.id] ?: 0
                                         if (badge > 0) {
                                             Spacer(Modifier.width(5.dp))
-                                            Surface(shape = PillShape, color = Color(0xFFFEF3C7)) {
+                                            Surface(shape = PillShape, color = StatusAmberBadgeBg) {
                                                 Text(
-                                                    "$badge", fontSize = 10.sp, color = StatusAmberText,
+                                                    "$badge",
+                                                    fontSize = 10.sp,
+                                                    color = StatusAmberText,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 5.dp),
                                                 )
@@ -552,6 +791,7 @@ private fun DeviceSwitcherCard(
             }
 
             if (selected.instances.size > 1) {
+                if (devices.size > 1) HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
                 Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("窗口", fontSize = 11.5.sp, color = TextMuted, fontWeight = FontWeight.Medium)
@@ -586,12 +826,28 @@ private fun DeviceSwitcherCard(
 }
 
 @Composable
+private fun HeroStatTile(label: String, value: String, valueColor: Color, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(Color.White.copy(alpha = 0.14f))
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(value, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = valueColor)
+        Text(label, fontSize = 10.sp, color = Color.White.copy(alpha = 0.78f))
+    }
+}
+
+@Composable
 private fun DeviceContentCard(
     device: DeviceInfo,
     pendingMap: Map<String, List<JsonObject>>,
     stars: Map<String, String>,
-    onlyStars: Boolean,
-    onToggleOnlyStars: () -> Unit,
+    filter: SessionFilter,
+    keyword: String,
+    onKeywordChange: (String) -> Unit,
+    onFilterChange: (SessionFilter) -> Unit,
     onToggleStar: (String, String) -> Unit,
     onOpenProject: (String, String) -> Unit,
     onOpenSession: (String, String) -> Unit,
@@ -613,33 +869,46 @@ private fun DeviceContentCard(
     }
 
     Surface(
-        shape = CardShape, color = CardWhite,
+        shape = CardShape,
+        color = CardWhite,
         border = SoftBorder,
         modifier = Modifier.fillMaxWidth().softCardShadow(2.dp),
     ) {
         Column(modifier = Modifier.padding(13.dp)) {
             if (!device.online) {
-                Text("电脑离线，连接后可查看项目与会话", fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 6.dp))
+                EmptyStateView(
+                    glyph = "○",
+                    title = "电脑当前离线",
+                    subtitle = "连接恢复后即可查看项目、会话与待审批内容。",
+                )
                 return@Column
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().background(Color(0xFFF1F5F9), RoundedCornerShape(12.dp)).padding(3.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceSubtle, RoundedCornerShape(12.dp))
+                    .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 val tabs = listOf("最近会话（${device.recent.size}）", "项目（${device.projects.size}）")
                 for ((i, title) in tabs.withIndex()) {
                     val sel = tab == i
                     Box(
-                        modifier = Modifier.weight(1f)
-                            .then(if (sel) Modifier.shadow(2.dp, RoundedCornerShape(10.dp), ambientColor = SoftShadowColor, spotColor = SoftSpotColor) else Modifier)
-                            .background(if (sel) Color.White else Color.Transparent, RoundedCornerShape(10.dp))
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(
+                                if (sel) Modifier.shadow(2.dp, RoundedCornerShape(10.dp), ambientColor = SoftShadowColor, spotColor = SoftSpotColor)
+                                else Modifier,
+                            )
+                            .background(if (sel) CardWhite else Color.Transparent, RoundedCornerShape(10.dp))
                             .clickable { tab = i }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            title, fontSize = 12.sp,
+                            title,
+                            fontSize = 12.sp,
                             color = if (sel) PrimaryBlue else TextMuted,
                             fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                         )
@@ -647,110 +916,238 @@ private fun DeviceContentCard(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = PillShape,
-                    color = if (onlyStars) StatusAmberBg else StatusSlateBg,
-                    border = if (onlyStars) BorderStroke(1.dp, StatusAmberBorder) else null,
-                    modifier = Modifier.clickable { onToggleOnlyStars() },
-                ) {
+            Spacer(Modifier.height(9.dp))
+
+            // 快捷搜索框
+            OutlinedTextField(
+                value = keyword,
+                onValueChange = onKeywordChange,
+                placeholder = {
                     Text(
-                        if (onlyStars) "★ 只看收藏" else "☆ 收藏筛选",
-                        fontSize = 11.sp,
-                        color = if (onlyStars) StatusAmberText else TextMuted,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        if (tab == 0) "筛选会话标题或项目名…" else "筛选项目名称…",
+                        fontSize = 12.5.sp,
+                        color = TextMuted,
                     )
-                }
-                if (stars.isNotEmpty()) {
-                    Spacer(Modifier.width(8.dp))
-                    Text("已收藏 ${stars.size}", fontSize = 10.5.sp, color = TextMuted)
-                }
-            }
+                },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
+                trailingIcon = {
+                    if (keyword.isNotEmpty()) {
+                        IconButton(onClick = { onKeywordChange("") }) {
+                            Icon(Icons.Filled.Clear, contentDescription = "清除", tint = TextMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = PillShape,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = PrimaryBlue,
+                    unfocusedBorderColor = BorderLight,
+                    focusedContainerColor = SurfaceInput,
+                    unfocusedContainerColor = SurfaceElevated,
+                    cursorColor = PrimaryBlue,
+                    focusedTextColor = TextMain,
+                    unfocusedTextColor = TextMain,
+                ),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+            )
 
             if (tab == 0) {
-                val visibleRecent = if (onlyStars) device.recent.filter { stars.containsKey(it.str("id")) } else device.recent
-                if (visibleRecent.isEmpty()) {
-                    Text(
-                        if (onlyStars) "暂无收藏的会话" else "暂无最近会话（或正在同步…）",
-                        fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
-                    )
+                val q = keyword.trim()
+                val runningCount = remember(device.recent) { device.recent.count { it.bool("running") == true } }
+                val pendingCountAll = remember(device.recent, pendingMap) {
+                    device.recent.count { pendingMap[RemoteBridge.promptKey(device.id, it.str("id"))].orEmpty().isNotEmpty() }
                 }
-                val recentSorted = remember(visibleRecent, pendingMap) {
-                    visibleRecent.sortedWith(
+                val starredCount = remember(device.recent, stars) {
+                    device.recent.count { stars.containsKey(it.str("id")) }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChipPill("全部 ${device.recent.size}", filter == SessionFilter.ALL) { onFilterChange(SessionFilter.ALL) }
+                    FilterChipPill("进行中 $runningCount", filter == SessionFilter.RUNNING, activeBg = StatusGreenBg, activeFg = StatusGreenText) {
+                        onFilterChange(SessionFilter.RUNNING)
+                    }
+                    FilterChipPill("待处理 $pendingCountAll", filter == SessionFilter.PENDING, activeBg = StatusAmberBg, activeFg = StatusAmberText) {
+                        onFilterChange(SessionFilter.PENDING)
+                    }
+                    FilterChipPill("★ 收藏 $starredCount", filter == SessionFilter.STARRED, activeBg = StatusAmberBg, activeFg = StatusAmberText) {
+                        onFilterChange(SessionFilter.STARRED)
+                    }
+                }
+
+                val filtered = remember(device.recent, pendingMap, stars, filter, q, sessionProjectNames) {
+                    device.recent.filter { s ->
+                        val sid = s.str("id")
+                        val matchesFilter = when (filter) {
+                            SessionFilter.ALL -> true
+                            SessionFilter.RUNNING -> s.bool("running") == true
+                            SessionFilter.PENDING -> pendingMap[RemoteBridge.promptKey(device.id, sid)].orEmpty().isNotEmpty()
+                            SessionFilter.STARRED -> stars.containsKey(sid)
+                        }
+                        if (!matchesFilter) return@filter false
+                        if (q.isEmpty()) return@filter true
+                        s.str("title").contains(q, ignoreCase = true) ||
+                            sessionProjectNames[sid].orEmpty().contains(q, ignoreCase = true)
+                    }.sortedWith(
                         compareByDescending<JsonObject> { stars.containsKey(it.str("id")) }
                             .thenByDescending { pendingMap[RemoteBridge.promptKey(device.id, it.str("id"))].orEmpty().size }
                             .thenByDescending { it.bool("running") == true }
-                            .thenByDescending { it.long("updatedAt") ?: 0L }
+                            .thenByDescending { it.long("updatedAt") ?: 0L },
                     )
                 }
-                for (s in recentSorted.take(20)) {
+
+                Spacer(Modifier.height(4.dp))
+                if (filtered.isEmpty()) {
+                    EmptyStateView(
+                        glyph = if (q.isNotEmpty()) "⌕" else if (filter == SessionFilter.STARRED) "☆" else "›_",
+                        title = when {
+                            q.isNotEmpty() -> "未找到匹配的会话"
+                            filter == SessionFilter.STARRED -> "暂无收藏的会话"
+                            filter == SessionFilter.RUNNING -> "当前没有运行中的会话"
+                            filter == SessionFilter.PENDING -> "太棒了，暂无待审批事项"
+                            else -> "暂无最近会话"
+                        },
+                        subtitle = if (q.isNotEmpty() || filter != SessionFilter.ALL) "可清除筛选查看全部会话" else "下拉可重新同步电脑端状态",
+                        actionLabel = if (q.isNotEmpty() || filter != SessionFilter.ALL) "显示全部" else null,
+                        onAction = { onKeywordChange(""); onFilterChange(SessionFilter.ALL) },
+                    )
+                }
+                for ((idx, s) in filtered.take(25).withIndex()) {
                     val sid = s.str("id")
                     val title = s.str("title").ifEmpty { "未命名会话" }
                     val projName = sessionProjectNames[sid].orEmpty()
                     val pendingCount = pendingMap[RemoteBridge.promptKey(device.id, sid)].orEmpty().size
+                    val isRunning = s.bool("running") == true
                     val timeText = fmtDateTime(s.long("updatedAt"))
                     val subText = (if (projName.isNotBlank()) "$projName · " else "") + timeText
                     val tid = threadUuidFromSessionId(sid)
                     Column {
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { onOpenSession(sid, title) }.padding(vertical = 9.dp, horizontal = 2.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenSession(sid, title) }
+                                .padding(vertical = 9.dp, horizontal = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
-                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(
-                                    if (pendingCount > 0) StatusAmberBg else if (s.bool("running") == true) StatusGreenBg else StatusBlueBg,
-                                ),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(
+                                        when {
+                                            pendingCount > 0 -> StatusAmberBg
+                                            isRunning -> StatusGreenBg
+                                            else -> StatusBlueBg
+                                        },
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    title.take(1).uppercase(), fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                                    color = if (pendingCount > 0) StatusAmberText else if (s.bool("running") == true) StatusGreenText else PrimaryBlue,
+                                    title.take(1).uppercase(),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        pendingCount > 0 -> StatusAmberText
+                                        isRunning -> StatusGreenText
+                                        else -> PrimaryBlue
+                                    },
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(title, fontSize = 14.sp, color = TextMain, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    title,
+                                    fontSize = 14.sp,
+                                    color = TextMain,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 Spacer(Modifier.height(3.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(subText, fontSize = 11.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    Text(
+                                        subText,
+                                        fontSize = 11.sp,
+                                        color = TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
                                     if (pendingCount > 0) {
                                         Spacer(Modifier.width(6.dp))
-                                        StatusPill("待审批 $pendingCount", Color(0xFFFEF3C7), StatusAmberText)
-                                    } else if (s.bool("running") == true) {
+                                        StatusPill("待审批 $pendingCount", StatusAmberBadgeBg, StatusAmberText)
+                                    } else if (isRunning) {
                                         Spacer(Modifier.width(6.dp))
-                                        StatusPill("进行中", StatusGreenBg, StatusGreenText)
+                                        Surface(shape = RoundedCornerShape(7.dp), color = StatusGreenBg) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            ) {
+                                                PulsingDot(color = SuccessGreen, size = 5.dp, active = true)
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("进行中", fontSize = 10.sp, color = StatusGreenText, fontWeight = FontWeight.Medium)
+                                            }
+                                        }
                                     }
                                 }
                             }
                             val starred = stars.containsKey(sid)
                             Box(
-                                modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable { onToggleStar(sid, title) },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    if (starred) "★" else "☆", fontSize = 16.sp,
-                                    color = if (starred) StatusAmberText else Color(0xFFCBD5E1),
+                                    if (starred) "★" else "☆",
+                                    fontSize = 16.sp,
+                                    color = if (starred) StatusAmberText else SubtleChevron,
                                 )
                             }
                             if (tid != null && device.accountBridge) {
-                                Surface(shape = PillShape, color = StatusBlueBg, modifier = Modifier.clickable { onQuickSwitch(tid, title) }) {
-                                    Text("切号", fontSize = 11.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                                Surface(
+                                    shape = PillShape,
+                                    color = StatusBlueBg,
+                                    border = BorderStroke(1.dp, StatusBlueBorder),
+                                    modifier = Modifier.clickable { onQuickSwitch(tid, title) },
+                                ) {
+                                    Text(
+                                        "切号",
+                                        fontSize = 11.sp,
+                                        color = PrimaryBlue,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    )
                                 }
                             } else {
-                                Text("›", fontSize = 18.sp, color = Color(0xFFCBD5E1), modifier = Modifier.padding(start = 2.dp))
+                                Text("›", fontSize = 18.sp, color = SubtleChevron, modifier = Modifier.padding(start = 2.dp))
                             }
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFFF0F3F8))
+                        if (idx < minOf(filtered.size, 25) - 1) {
+                            HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                        }
                     }
                 }
             } else {
-                if (device.projects.isEmpty()) {
-                    Text("暂无项目（或正在同步…）", fontSize = 13.sp, color = TextMuted, modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp))
+                val q = keyword.trim()
+                val projects = remember(device.projects, q) {
+                    if (q.isEmpty()) device.projects
+                    else device.projects.filter { it.str("name").contains(q, ignoreCase = true) }
                 }
-                for (p in device.projects) {
+                Spacer(Modifier.height(4.dp))
+                if (projects.isEmpty()) {
+                    EmptyStateView(
+                        glyph = "⌂",
+                        title = if (q.isNotEmpty()) "未找到匹配的项目" else "暂无项目",
+                        subtitle = if (q.isNotEmpty()) "请尝试其他关键词" else "下拉可重新同步项目列表",
+                    )
+                }
+                for ((idx, p) in projects.withIndex()) {
                     val pid = p.str("id")
                     val pname = p.str("name").ifEmpty { "未分组项目" }
                     val sessList = p.arr("sessions") ?: emptyList()
@@ -760,30 +1157,72 @@ private fun DeviceContentCard(
                     }
                     Column {
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable { onOpenProject(pid, pname) }.padding(vertical = 10.dp, horizontal = 2.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenProject(pid, pname) }
+                                .padding(vertical = 10.dp, horizontal = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
-                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(StatusBlueBg),
+                                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(StatusBlueBg),
                                 contentAlignment = Alignment.Center,
-                            ) { Icon(Icons.Filled.Home, contentDescription = null, tint = PrimaryBlue, modifier = Modifier.size(18.dp)) }
+                            ) {
+                                Icon(Icons.Filled.Home, contentDescription = null, tint = PrimaryBlue, modifier = Modifier.size(18.dp))
+                            }
                             Spacer(Modifier.width(10.dp))
-                            Text(pname, fontSize = 14.sp, color = TextMain, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    pname,
+                                    fontSize = 14.sp,
+                                    color = TextMain,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text("${sessList.size} 个会话", fontSize = 11.sp, color = TextMuted)
+                            }
                             if (projPending > 0) {
-                                StatusPill("待审批 $projPending", Color(0xFFFEF3C7), StatusAmberText)
+                                StatusPill("待审批 $projPending", StatusAmberBadgeBg, StatusAmberText)
                                 Spacer(Modifier.width(6.dp))
                             }
                             if (runningCount > 0) {
-                                StatusPill("${runningCount} 进行中", StatusGreenBg, StatusGreenText)
+                                StatusPill("$runningCount 进行中", StatusGreenBg, StatusGreenText)
                                 Spacer(Modifier.width(6.dp))
                             }
-                            Text("${sessList.size}", fontSize = 12.sp, color = TextMuted)
-                            Text("  ›", fontSize = 16.sp, color = Color(0xFFCBD5E1))
+                            Text("›", fontSize = 18.sp, color = SubtleChevron)
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFFF0F3F8))
+                        if (idx < projects.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FilterChipPill(
+    label: String,
+    selected: Boolean,
+    activeBg: Color = StatusBlueBg,
+    activeFg: Color = PrimaryBlue,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = PillShape,
+        color = if (selected) activeBg else SurfaceSubtle,
+        border = if (selected) BorderStroke(1.dp, activeFg.copy(alpha = 0.35f)) else null,
+        modifier = Modifier.clickable { onClick() },
+    ) {
+        Text(
+            label,
+            fontSize = 11.sp,
+            color = if (selected) activeFg else TextMuted,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
     }
 }

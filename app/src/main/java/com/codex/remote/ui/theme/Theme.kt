@@ -9,23 +9,24 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 val LocalDarkTheme = staticCompositionLocalOf { false }
+val LocalChatFontScale = staticCompositionLocalOf { 1.0f }
 
 val BgLight: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF0B1220) else Color(0xFFF5F7FB)
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF0B1220) else Color(0xFFF4F6FB)
 val CardWhite: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF151F33) else Color(0xFFFFFFFF)
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF131D31) else Color(0xFFFFFFFF)
 val PrimaryBlue: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF60A5FA) else Color(0xFF2563EB)
 val TextMain: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFFE8EEF9) else Color(0xFF16233B)
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFFEBF1FA) else Color(0xFF142038)
 val TextMuted: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF94A3B8) else Color(0xFF64748B)
 val BorderLight: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF26354E) else Color(0xFFE6ECF5)
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF24334D) else Color(0xFFE4EBF4)
 val BubbleUser: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF1E3A5F) else Color(0xFFE8F2FF)
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFF1D3557) else Color(0xFFE8F2FF)
 val BubbleUserText: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFFDBEAFE) else Color(0xFF1E3A8A)
+    @Composable get() = if (LocalDarkTheme.current) Color(0xFFE0EDFF) else Color(0xFF1E3A8A)
 val SuccessGreen: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF4ADE80) else Color(0xFF16A34A)
 val DangerRed: Color
@@ -70,8 +71,11 @@ private val DarkColors = darkColorScheme(
 )
 
 @Composable
-fun CodexTheme(dark: Boolean = false, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalDarkTheme provides dark) {
+fun CodexTheme(dark: Boolean = false, chatFontScale: Float = 1.0f, content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        LocalDarkTheme provides dark,
+        LocalChatFontScale provides chatFontScale,
+    ) {
         MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, content = content)
     }
 }

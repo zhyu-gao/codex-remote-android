@@ -35,6 +35,9 @@ fun fmtDuration(ms: Long?): String {
 fun fmtDateTime(ts: Long?): String {
     if (ts == null || ts <= 0L) return ""
     val now = System.currentTimeMillis()
+    val diff = now - ts
+    if (diff in 0 until 60_000L) return "刚刚"
+    if (diff in 60_000L until 3_600_000L) return "${diff / 60_000L} 分钟前"
     val date = Date(ts)
     val calNow = java.util.Calendar.getInstance()
     val calD = java.util.Calendar.getInstance().apply { time = date }
@@ -49,6 +52,13 @@ fun fmtDateTime(ts: Long?): String {
         isYesterday -> "昨天 $hm"
         else -> SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(date)
     }
+}
+
+fun fmtElapsed(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0L)
+    val m = s / 60L
+    val r = s % 60L
+    return if (m > 0) String.format(Locale.CHINA, "%d:%02d", m, r) else "${r}s"
 }
 
 fun fmtLogTime(ts: Long?): String {

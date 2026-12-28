@@ -5,8 +5,8 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:gravity="center_vertical"
-    android:padding="12dp"
-    android:background="?android:attr/windowBackground">
+    android:padding="14dp"
+    android:background="@drawable/widget_bg">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -15,30 +15,45 @@
         android:gravity="center_vertical">
 
         <ImageView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
             android:src="@drawable/ic_stat_remote"
             android:contentDescription="Codex Remote" />
 
         <TextView
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_weight="1"
             android:layout_marginStart="6dp"
             android:text="Codex Remote"
-            android:textSize="12sp"
+            android:textSize="11.5sp"
             android:textStyle="bold"
-            android:textColor="?android:attr/textColorPrimary" />
+            android:textColor="#E0F2FE" />
+
+        <TextView
+            android:id="@+id/widget_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/widget_badge_bg"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="2dp"
+            android:text="在线"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:textColor="#FFFFFF" />
     </LinearLayout>
 
     <TextView
         android:id="@+id/widget_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:text="暂无待办"
-        android:textSize="14sp"
+        android:textSize="15sp"
         android:textStyle="bold"
-        android:textColor="?android:attr/textColorPrimary"
+        android:textColor="#FFFFFF"
         android:maxLines="1"
         android:ellipsize="end" />
 
@@ -46,10 +61,10 @@
         android:id="@+id/widget_running"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
+        android:layout_marginTop="3dp"
         android:text="远程通道后台监听中"
         android:textSize="11sp"
-        android:textColor="?android:attr/textColorSecondary"
+        android:textColor="#CCE0F2FE"
         android:maxLines="1"
         android:ellipsize="end" />
 </LinearLayout>
