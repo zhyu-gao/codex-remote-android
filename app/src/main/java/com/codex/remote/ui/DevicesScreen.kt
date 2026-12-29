@@ -127,10 +127,6 @@ fun DevicesScreen(
     var newQuickOpen by remember { mutableStateOf(false) }
     var decidingPromptId by remember { mutableStateOf<String?>(null) }
     val voiceLang by settings.voiceLangFlow.collectAsStateWithLifecycle()
-    val launchNewVoice = rememberVoiceInput(lang = voiceLang) { spoken ->
-        val sep = if (newText.isBlank() || newText.endsWith(" ") || newText.endsWith("\n")) "" else " "
-        newText += sep + spoken
-    }
     var notifEnabled by remember {
         mutableStateOf(
             com.codex.remote.notify.Notifier.checkHealth(context).let {
@@ -144,6 +140,10 @@ fun DevicesScreen(
     var newText by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf("") }
+    val launchNewVoice = rememberVoiceInput(lang = voiceLang) { spoken ->
+        val sep = if (newText.isBlank() || newText.endsWith(" ") || newText.endsWith("\n")) "" else " "
+        newText += sep + spoken
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {

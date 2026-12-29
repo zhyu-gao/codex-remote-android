@@ -300,6 +300,7 @@ fun SessionsScreen(
                         val tid = threadUuidFromSessionId(sid)
                         val pendingCount = pendingMap[RemoteBridge.promptKey(deviceId, sid)].orEmpty().size
                         val isRunning = s.bool("running") == true
+                        val starred = stars.containsKey(sid)
                         val hasDraft = sid in draftIds
                         val grp = sessionTimeGroup(s.long("updatedAt"), isRunning)
                         val prevGrp = if (idx > 0) {
@@ -395,7 +396,6 @@ fun SessionsScreen(
                                         }
                                     }
                                 }
-                                val starred = stars.containsKey(sid)
                                 Box(
                                     modifier = Modifier
                                         .size(32.dp)
