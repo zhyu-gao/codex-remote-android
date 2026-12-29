@@ -247,10 +247,28 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
                                     value = baseUrl,
                                     onValueChange = { baseUrl = it },
                                     label = { Text("服务器地址（https://…）") },
+                                    trailingIcon = {
+                                        if (baseUrl.isNotEmpty() && !loading) {
+                                            IconButton(onClick = { baseUrl = "" }) {
+                                                Icon(Icons.Filled.Clear, contentDescription = "清除", tint = TextMuted, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = { baseUrl = AuthRepo.DEFAULT_BASE },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) {
+                                        Text("恢复默认地址", fontSize = 11.5.sp, color = PrimaryBlue)
+                                    }
+                                }
                             }
                         }
                     }

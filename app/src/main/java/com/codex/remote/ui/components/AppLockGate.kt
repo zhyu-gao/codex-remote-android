@@ -36,10 +36,18 @@ fun AppLockGate(settings: SettingsRepo, onUnlocked: () -> Unit) {
             error = "当前环境不支持生物识别解锁"
             return
         }
-        val can = BiometricManager.from(context)
-            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
-        if (can != BiometricManager.BIOMETRIC_SUCCESS) {
-            error = "设备未录入指纹或面容，可在设置中关闭应用锁"
+        val bm = BiometricManager.from(context)
+        val useCredentialApi30 = android.os.Build.VERSION.SDK_INT >= 30
+        val authenticators = if (useCredentialApi30) {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
+        }
+        val can = bm.canAuthenticate(authenticators)
+        val km = context.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        val hasDeviceCred = km?.isDeviceSecure == true
+        if (can != BiometricManager.BIOMETRIC_SUCCESS && !(!useCredentialApi30 && hasDeviceCred)) {
+            error = "设备未设置指纹、面容或锁屏密码，可在设置中关闭应用锁"
             return
         }
         try {
@@ -53,16 +61,22 @@ fun AppLockGate(settings: SettingsRepo, onUnlocked: () -> Unit) {
                     error = errString.toString()
                 }
                 override fun onAuthenticationFailed() {
-                    error = "指纹或面容未匹配，请重试"
+                    error = "验证未通过，请重试"
                 }
             })
-            val info = BiometricPrompt.PromptInfo.Builder()
+            val builder = BiometricPrompt.PromptInfo.Builder()
                 .setTitle("解锁 Codex Remote")
                 .setSubtitle("验证身份后查看远程会话与审批")
-                .setNegativeButtonText("取消")
-                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
-                .build()
-            prompt.authenticate(info)
+            if (useCredentialApi30) {
+                builder.setAllowedAuthenticators(authenticators)
+            } else if (hasDeviceCred) {
+                @Suppress("DEPRECATION")
+                builder.setDeviceCredentialAllowed(true)
+            } else {
+                builder.setNegativeButtonText("取消")
+                builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+            }
+            prompt.authenticate(builder.build())
             error = ""
         } catch (e: Exception) {
             error = e.message ?: "无法启动生物识别"

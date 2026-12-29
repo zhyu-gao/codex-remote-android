@@ -105,6 +105,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val settings = remember { SettingsRepo.get(this@MainActivity) }
             val themeMode by settings.themeFlow.collectAsStateWithLifecycle()
+            val accentColor by settings.accentColorFlow.collectAsStateWithLifecycle()
             val fontScaleMode by settings.chatFontScaleFlow.collectAsStateWithLifecycle()
             val systemDark = androidx.compose.ui.platform.LocalConfiguration.current.uiMode and
                 android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
@@ -120,7 +121,11 @@ class MainActivity : FragmentActivity() {
                 window.statusBarColor = (if (dark) Color(0xFF0C1424) else Color(0xFFFCFDFF)).toArgb()
                 window.navigationBarColor = (if (dark) Color(0xFF131D31) else Color(0xFFFFFFFF)).toArgb()
             }
-            CodexTheme(dark = dark, chatFontScale = SettingsRepo.fontScaleFactor(fontScaleMode)) {
+            CodexTheme(
+                dark = dark,
+                chatFontScale = SettingsRepo.fontScaleFactor(fontScaleMode),
+                accent = accentColor,
+            ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     AppNav(container)
                 }
@@ -135,8 +140,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleDeepLink(intent: Intent?) {
+        val openScreen = intent?.getStringExtra("open_screen")
+        if (!openScreen.isNullOrEmpty()) {
+            NotifRouter.routeScreen(openScreen)
+        }
         val deviceId = intent?.getStringExtra("chat_device_id") ?: return
-        val sessionId = intent?.getStringExtra("chat_session_id") ?: return
+        val sessionId = intent.getStringExtra("chat_session_id") ?: return
         val title = intent.getStringExtra("chat_title").orEmpty()
         NotifRouter.route(deviceId, sessionId, title)
     }
@@ -169,6 +178,7 @@ private fun AppNav(container: AppContainer) {
     var lastRootBackAt by remember { mutableLongStateOf(0L) }
 
     val deepLink by NotifRouter.target.collectAsState()
+    val screenLink by NotifRouter.screen.collectAsState()
     var notifPermissionAsked by remember { mutableStateOf(false) }
     val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         notifPermissionAsked = true
@@ -256,6 +266,24 @@ private fun AppNav(container: AppContainer) {
             stack.add(Screen.Devices)
             stack.add(Screen.Chat(t.deviceId, t.sessionId, t.title))
             NotifRouter.consume()
+        }
+    }
+
+    LaunchedEffect(screenLink, top) {
+        val s = screenLink
+        if (s != null && top !is Screen.Login) {
+            when (s) {
+                "settings" -> {
+                    stack.clear()
+                    stack.add(Screen.Devices)
+                    stack.add(Screen.Settings)
+                }
+                "devices" -> {
+                    stack.clear()
+                    stack.add(Screen.Devices)
+                }
+            }
+            NotifRouter.consumeScreen()
         }
     }
 

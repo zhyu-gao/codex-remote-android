@@ -10,13 +10,21 @@ import androidx.compose.ui.graphics.Color
 
 val LocalDarkTheme = staticCompositionLocalOf { false }
 val LocalChatFontScale = staticCompositionLocalOf { 1.0f }
+val LocalAccentColor = staticCompositionLocalOf { "blue" }
 
 val BgLight: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF0B1220) else Color(0xFFF4F6FB)
 val CardWhite: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF131D31) else Color(0xFFFFFFFF)
 val PrimaryBlue: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF60A5FA) else Color(0xFF2563EB)
+    @Composable get() {
+        val dark = LocalDarkTheme.current
+        return when (LocalAccentColor.current) {
+            "indigo" -> if (dark) Color(0xFFA5B4FC) else Color(0xFF4F46E5)
+            "emerald" -> if (dark) Color(0xFF34D399) else Color(0xFF059669)
+            else -> if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+        }
+    }
 val TextMain: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFFEBF1FA) else Color(0xFF142038)
 val TextMuted: Color
@@ -71,11 +79,42 @@ private val DarkColors = darkColorScheme(
 )
 
 @Composable
-fun CodexTheme(dark: Boolean = false, chatFontScale: Float = 1.0f, content: @Composable () -> Unit) {
+fun CodexTheme(
+    dark: Boolean = false,
+    chatFontScale: Float = 1.0f,
+    accent: String = "blue",
+    content: @Composable () -> Unit,
+) {
+    val lightPrimary = when (accent) {
+        "indigo" -> Color(0xFF4F46E5)
+        "emerald" -> Color(0xFF059669)
+        else -> Color(0xFF2563EB)
+    }
+    val lightContainer = when (accent) {
+        "indigo" -> Color(0xFFE0E7FF)
+        "emerald" -> Color(0xFFD1FAE5)
+        else -> Color(0xFFE0EDFF)
+    }
+    val darkPrimary = when (accent) {
+        "indigo" -> Color(0xFFA5B4FC)
+        "emerald" -> Color(0xFF34D399)
+        else -> Color(0xFF60A5FA)
+    }
+    val darkContainer = when (accent) {
+        "indigo" -> Color(0xFF2A2B5F)
+        "emerald" -> Color(0xFF113B2E)
+        else -> Color(0xFF1E3A5F)
+    }
+    val scheme = if (dark) {
+        DarkColors.copy(primary = darkPrimary, primaryContainer = darkContainer)
+    } else {
+        LightColors.copy(primary = lightPrimary, primaryContainer = lightContainer)
+    }
     CompositionLocalProvider(
         LocalDarkTheme provides dark,
         LocalChatFontScale provides chatFontScale,
+        LocalAccentColor provides accent,
     ) {
-        MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, content = content)
+        MaterialTheme(colorScheme = scheme, content = content)
     }
 }

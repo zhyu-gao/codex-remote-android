@@ -43,6 +43,19 @@
             android:textSize="10sp"
             android:textStyle="bold"
             android:textColor="#FFFFFF" />
+
+        <TextView
+            android:id="@+id/widget_refresh"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_marginStart="6dp"
+            android:gravity="center"
+            android:background="@drawable/widget_badge_bg"
+            android:text="↻"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="#FFFFFF"
+            android:contentDescription="刷新小组件" />
     </LinearLayout>
 
     <TextView

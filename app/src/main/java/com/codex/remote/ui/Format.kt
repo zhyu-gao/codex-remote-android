@@ -67,3 +67,53 @@ fun fmtLogTime(ts: Long?): String {
 }
 
 fun fmtCount(n: Long): String = NumberFormat.getNumberInstance(Locale.CHINA).format(n)
+
+fun sameCalendarDay(a: Long, b: Long): Boolean {
+    if (a <= 0L || b <= 0L) return true
+    val ca = java.util.Calendar.getInstance().apply { timeInMillis = a }
+    val cb = java.util.Calendar.getInstance().apply { timeInMillis = b }
+    return ca.get(java.util.Calendar.YEAR) == cb.get(java.util.Calendar.YEAR) &&
+        ca.get(java.util.Calendar.DAY_OF_YEAR) == cb.get(java.util.Calendar.DAY_OF_YEAR)
+}
+
+fun fmtDayLabel(ts: Long): String {
+    if (ts <= 0L) return ""
+    val now = java.util.Calendar.getInstance()
+    val d = java.util.Calendar.getInstance().apply { timeInMillis = ts }
+    val sameYear = now.get(java.util.Calendar.YEAR) == d.get(java.util.Calendar.YEAR)
+    if (sameYear && now.get(java.util.Calendar.DAY_OF_YEAR) == d.get(java.util.Calendar.DAY_OF_YEAR)) return "今天"
+    now.add(java.util.Calendar.DAY_OF_YEAR, -1)
+    if (now.get(java.util.Calendar.YEAR) == d.get(java.util.Calendar.YEAR) &&
+        now.get(java.util.Calendar.DAY_OF_YEAR) == d.get(java.util.Calendar.DAY_OF_YEAR)
+    ) return "昨天"
+    return SimpleDateFormat(if (sameYear) "M月d日" else "yyyy年M月d日", Locale.CHINA).format(Date(ts))
+}
+
+fun fmtShortTime(ts: Long): String {
+    if (ts <= 0L) return ""
+    return SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(ts))
+}
+
+fun sessionTimeGroup(ts: Long?, isRunning: Boolean): String {
+    if (isRunning) return "进行中"
+    if (ts == null || ts <= 0L) return "更早"
+    val now = java.util.Calendar.getInstance()
+    val d = java.util.Calendar.getInstance().apply { timeInMillis = ts }
+    if (now.get(java.util.Calendar.YEAR) == d.get(java.util.Calendar.YEAR) &&
+        now.get(java.util.Calendar.DAY_OF_YEAR) == d.get(java.util.Calendar.DAY_OF_YEAR)
+    ) return "今天"
+    now.add(java.util.Calendar.DAY_OF_YEAR, -1)
+    if (now.get(java.util.Calendar.YEAR) == d.get(java.util.Calendar.YEAR) &&
+        now.get(java.util.Calendar.DAY_OF_YEAR) == d.get(java.util.Calendar.DAY_OF_YEAR)
+    ) return "昨天"
+    return "更早"
+}
+
+fun fmtByteSize(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L)
+    return when {
+        b >= 1024L * 1024L -> String.format(Locale.CHINA, "%.2f MB", b / (1024.0 * 1024.0))
+        b >= 1024L -> String.format(Locale.CHINA, "%.1f KB", b / 1024.0)
+        else -> "$b B"
+    }
+}

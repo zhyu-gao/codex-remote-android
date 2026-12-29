@@ -2,4 +2,8 @@
 <resources>
     <string name="app_name">Codex Remote</string>
     <string name="widget_description">显示待审批数量与运行中的会话，点击直达</string>
+    <string name="shortcut_settings_short">打开设置</string>
+    <string name="shortcut_settings_long">主题、通知自检与绑定电脑</string>
+    <string name="shortcut_devices_short">查看待办</string>
+    <string name="shortcut_devices_long">打开控制台查看待审批与运行会话</string>
 </resources>

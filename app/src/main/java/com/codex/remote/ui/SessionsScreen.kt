@@ -1,8 +1,11 @@
 package com.codex.remote.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +21,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,11 +30,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codex.remote.net.RemoteBridge
 import com.codex.remote.protocol.arr
@@ -56,7 +63,7 @@ private val PROJ_STARTERS = listOf(
     "先给出实现计划",
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun SessionsScreen(
     bridge: RemoteBridge,
@@ -74,10 +81,27 @@ fun SessionsScreen(
     val haptic = LocalHapticFeedback.current
     val settings = remember { SettingsRepo.get(context) }
     val scope = rememberCoroutineScope()
-    var keyword by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(ProjFilter.ALL) }
+    var keyword by rememberSaveable { mutableStateOf("") }
+    var filterName by rememberSaveable { mutableStateOf(ProjFilter.ALL.name) }
+    val filter = remember(filterName) { runCatching { ProjFilter.valueOf(filterName) }.getOrDefault(ProjFilter.ALL) }
+    val setFilter: (ProjFilter) -> Unit = { filterName = it.name }
     var stars by remember { mutableStateOf(settings.getStars(deviceId)) }
+    var draftIds by remember { mutableStateOf(SettingsRepo.getDraftSessionIds(context, deviceId)) }
+    var menuForSid by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var archiveTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var switchTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, deviceId) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                draftIds = SettingsRepo.getDraftSessionIds(context, deviceId)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     var newDialogOpen by remember { mutableStateOf(false) }
     var newText by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
@@ -105,9 +129,15 @@ fun SessionsScreen(
             q.isEmpty() || it.str("title").contains(q, ignoreCase = true) ||
                 stars[it.str("id")].orEmpty().contains(q, ignoreCase = true)
         }.sortedWith(
-            compareByDescending<JsonObject> { stars.containsKey(it.str("id")) }
+            compareBy<JsonObject> {
+                when (sessionTimeGroup(it.long("updatedAt"), it.bool("running") == true)) {
+                    "进行中" -> 0
+                    "今天" -> 1
+                    "昨天" -> 2
+                    else -> 3
+                }
+            }.thenByDescending { stars.containsKey(it.str("id")) }
                 .thenByDescending { pendingMap[RemoteBridge.promptKey(deviceId, it.str("id"))].orEmpty().size }
-                .thenByDescending { it.bool("running") == true }
                 .thenByDescending { it.long("updatedAt") ?: 0L },
         )
     }
@@ -206,10 +236,10 @@ fun SessionsScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ProjChip("全部 ${all.size}", filter == ProjFilter.ALL) { filter = ProjFilter.ALL }
-                ProjChip("进行中 $runningTotal", filter == ProjFilter.RUNNING, StatusGreenBg, StatusGreenText) { filter = ProjFilter.RUNNING }
-                ProjChip("待处理 $pendingSessCount", filter == ProjFilter.PENDING, StatusAmberBg, StatusAmberText) { filter = ProjFilter.PENDING }
-                ProjChip("★ 收藏 $starredCount", filter == ProjFilter.STARRED, StatusAmberBg, StatusAmberText) { filter = ProjFilter.STARRED }
+                ProjChip("全部 ${all.size}", filter == ProjFilter.ALL) { setFilter(ProjFilter.ALL) }
+                ProjChip("进行中 $runningTotal", filter == ProjFilter.RUNNING, StatusGreenBg, StatusGreenText) { setFilter(ProjFilter.RUNNING) }
+                ProjChip("待处理 $pendingSessCount", filter == ProjFilter.PENDING, StatusAmberBg, StatusAmberText) { setFilter(ProjFilter.PENDING) }
+                ProjChip("★ 收藏 $starredCount", filter == ProjFilter.STARRED, StatusAmberBg, StatusAmberText) { setFilter(ProjFilter.STARRED) }
             }
             if (pendingTotal > 0) {
                 Surface(
@@ -251,7 +281,7 @@ fun SessionsScreen(
                         actionLabel = if (keyword.isNotBlank() || filter != ProjFilter.ALL) "显示全部" else if (proj != null) "新建会话" else null,
                         onAction = {
                             if (keyword.isNotBlank() || filter != ProjFilter.ALL) {
-                                keyword = ""; filter = ProjFilter.ALL
+                                keyword = ""; setFilter(ProjFilter.ALL)
                             } else {
                                 createError = ""; newDialogOpen = true
                             }
@@ -270,6 +300,23 @@ fun SessionsScreen(
                         val tid = threadUuidFromSessionId(sid)
                         val pendingCount = pendingMap[RemoteBridge.promptKey(deviceId, sid)].orEmpty().size
                         val isRunning = s.bool("running") == true
+                        val hasDraft = sid in draftIds
+                        val grp = sessionTimeGroup(s.long("updatedAt"), isRunning)
+                        val prevGrp = if (idx > 0) {
+                            val ps = rows[idx - 1]
+                            sessionTimeGroup(ps.long("updatedAt"), ps.bool("running") == true)
+                        } else ""
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                        if (grp != prevGrp) {
+                            Text(
+                                grp,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (grp == "进行中") StatusGreenText else TextMuted,
+                                modifier = Modifier.padding(top = if (idx == 0) 2.dp else 8.dp, bottom = 5.dp, start = 4.dp),
+                            )
+                        }
+                        Box(modifier = Modifier.fillMaxWidth()) {
                         Surface(
                             shape = InnerCardShape,
                             color = CardWhite,
@@ -279,7 +326,13 @@ fun SessionsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onOpenSession(sid, title) }
+                                    .combinedClickable(
+                                        onClick = { onOpenSession(sid, title) },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            menuForSid = sid
+                                        },
+                                    )
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -320,6 +373,10 @@ fun SessionsScreen(
                                     Spacer(Modifier.height(4.dp))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(fmtDateTime(s.long("updatedAt")), fontSize = 11.sp, color = TextMuted)
+                                        if (hasDraft) {
+                                            Spacer(Modifier.width(6.dp))
+                                            StatusPill("草稿", StatusAmberBg, StatusAmberText, fontSize = 9.5.sp)
+                                        }
                                         if (pendingCount > 0) {
                                             Spacer(Modifier.width(8.dp))
                                             StatusPill("待审批 $pendingCount", StatusAmberBadgeBg, StatusAmberText)
@@ -372,6 +429,25 @@ fun SessionsScreen(
                                     }
                                 }
                             }
+                        }
+                        DropdownMenu(expanded = menuForSid == sid, onDismissRequest = { menuForSid = null }) {
+                            DropdownMenuItem(
+                                text = { Text(if (starred) "取消星标" else "设为星标", fontSize = 13.sp) },
+                                onClick = {
+                                    menuForSid = null
+                                    stars = settings.setStar(deviceId, sid, if (starred) "" else title)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("重命名会话", fontSize = 13.sp) },
+                                onClick = { menuForSid = null; renameInput = title; renameTarget = sid to title },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("归档会话", fontSize = 13.sp, color = DangerRed) },
+                                onClick = { menuForSid = null; archiveTarget = sid to title },
+                            )
+                        }
+                        }
                         }
                     }
                 }
@@ -477,6 +553,70 @@ fun SessionsScreen(
         SwitchAccountDialog(
             bridge = bridge, deviceId = deviceId, threadId = st.first, sessionTitle = st.second,
             onDismiss = { switchTarget = null },
+        )
+    }
+
+    renameTarget?.let { (sid, _) ->
+        val targetDev = dev
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = CardWhite,
+            title = { Text("重命名会话", color = TextMain, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it.take(160) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = renameInput.isNotBlank() && targetDev != null, onClick = {
+                    val d = targetDev ?: return@TextButton
+                    val nextTitle = renameInput.trim()
+                    renameTarget = null
+                    scope.launch {
+                        try {
+                            bridge.rawCommand(
+                                d.id, d.instanceId, sid, action = "renameThread",
+                                fields = buildJsonObject { put("text", nextTitle) }, timeoutMs = 20_000,
+                            ).await()
+                            Toast.makeText(context, "已重命名", Toast.LENGTH_SHORT).show()
+                            bridge.refresh()
+                        } catch (e: Exception) {
+                            Toast.makeText(context, e.message ?: "重命名失败", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Text("保存", color = PrimaryBlue, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("取消", color = TextMuted) } },
+        )
+    }
+
+    archiveTarget?.let { (sid, title) ->
+        val targetDev = dev
+        AlertDialog(
+            onDismissRequest = { archiveTarget = null },
+            containerColor = CardWhite,
+            title = { Text("归档会话", color = TextMain, fontWeight = FontWeight.Bold) },
+            text = { Text("确认将「$title」归档？", color = TextMain, fontSize = 13.5.sp) },
+            confirmButton = {
+                TextButton(enabled = targetDev != null, onClick = {
+                    val d = targetDev ?: return@TextButton
+                    archiveTarget = null
+                    scope.launch {
+                        try {
+                            bridge.rawCommand(d.id, d.instanceId, sid, action = "archiveThread", timeoutMs = 20_000).await()
+                            Toast.makeText(context, "已归档", Toast.LENGTH_SHORT).show()
+                            bridge.refresh()
+                        } catch (e: Exception) {
+                            Toast.makeText(context, e.message ?: "归档失败", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Text("归档", color = DangerRed, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { archiveTarget = null }) { Text("取消", color = TextMuted) } },
         )
     }
 }

@@ -26,11 +26,24 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.codex.remote.net.RemoteBridge
 import com.codex.remote.protocol.*
 import com.codex.remote.ui.theme.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
+
+private object PromptDraftStore {
+    val qInputs = HashMap<String, List<String>>()
+    val qSelected = HashMap<String, List<Set<String>>>()
+    val formVals = HashMap<String, Map<String, String>>()
+
+    fun clear(promptId: String) {
+        qInputs.remove(promptId)
+        qSelected.remove(promptId)
+        formVals.remove(promptId)
+    }
+}
 
 private data class PromptOpt(val label: String, val value: String, val desc: String)
 
@@ -89,9 +102,23 @@ fun PromptDialog(
             }
         }
     }
-    var inputs by remember(promptId) { mutableStateOf(questions.map { "" }) }
-    var selected by remember(promptId) { mutableStateOf(questions.map { setOf<String>() }) }
-    var formValues by remember(promptId) { mutableStateOf((ocFields ?: JsonArray(emptyList())).map { (it as? JsonObject)?.str("key") ?: "" }.associateWith { "" }) }
+    var inputs by remember(promptId) {
+        mutableStateOf(PromptDraftStore.qInputs[promptId] ?: questions.map { "" })
+    }
+    var selected by remember(promptId) {
+        mutableStateOf(PromptDraftStore.qSelected[promptId] ?: questions.map { setOf<String>() })
+    }
+    var formValues by remember(promptId) {
+        mutableStateOf(
+            PromptDraftStore.formVals[promptId]
+                ?: (ocFields ?: JsonArray(emptyList())).map { (it as? JsonObject)?.str("key") ?: "" }.associateWith { "" },
+        )
+    }
+    LaunchedEffect(promptId, inputs, selected, formValues) {
+        PromptDraftStore.qInputs[promptId] = inputs
+        PromptDraftStore.qSelected[promptId] = selected
+        PromptDraftStore.formVals[promptId] = formValues
+    }
     var responding by remember(promptId) { mutableStateOf(false) }
     var submitError by remember(promptId) { mutableStateOf("") }
     var confirmAlways by remember { mutableStateOf(false) }
@@ -103,6 +130,7 @@ fun PromptDialog(
             submitError = ""
             try {
                 bridge.rawCommand(deviceId = deviceId, instanceId = instanceId, sessionId = sessionId, action = action, fields = fields, timeoutMs = 25_000).await()
+                PromptDraftStore.clear(promptId)
                 onReplied(promptId)
             } catch (e: Exception) {
                 responding = false
@@ -172,7 +200,15 @@ fun PromptDialog(
     val allowLabel = prompt.str("allowLabel").ifEmpty { if (kind == "permissions") "本轮允许" else "允许一次" }
     val isWarn = kind == "permissions" || kind == "command"
 
-    Dialog(onDismissRequest = { if (!responding) onDismissLocal() }) {
+    val hasDraft = inputs.any { it.isNotBlank() } || selected.any { it.isNotEmpty() } || formValues.values.any { it.isNotBlank() }
+
+    Dialog(
+        onDismissRequest = { if (!responding) onDismissLocal() },
+        properties = DialogProperties(
+            dismissOnClickOutside = !hasDraft && !isQuestions,
+            dismissOnBackPress = !responding,
+        ),
+    ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = CardWhite,
@@ -202,11 +238,25 @@ fun PromptDialog(
                         )
                     }
                     Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            heading,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isWarn) StatusAmberStrongText else PrimaryBlue,
+                        )
+                        if (hasDraft) {
+                            Text("已自动暂存草稿", fontSize = 10.5.sp, color = TextMuted)
+                        }
+                    }
                     Text(
-                        heading,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isWarn) StatusAmberStrongText else PrimaryBlue,
+                        "×",
+                        fontSize = 19.sp,
+                        color = TextMuted,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clickable(enabled = !responding) { onDismissLocal() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
                 Column(modifier = Modifier.padding(18.dp)) {

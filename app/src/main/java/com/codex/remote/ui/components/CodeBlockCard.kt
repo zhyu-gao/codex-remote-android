@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -46,6 +47,7 @@ private fun languageLabel(normalized: String): String = when (normalized) {
     "sql" -> "SQL"
     "yaml" -> "YAML"
     "toml" -> "TOML"
+    "diff" -> "Diff"
     "markup" -> "HTML / XML"
     "cpp" -> "C / C++"
     "csharp" -> "C#"
@@ -70,6 +72,7 @@ private fun languageDotColor(normalized: String): Color = when (normalized) {
     "cpp" -> Color(0xFF00599C)
     "csharp" -> Color(0xFF68217A)
     "json" -> Color(0xFF64748B)
+    "diff" -> Color(0xFF16A34A)
     "css" -> Color(0xFF2563EB)
     else -> Color(0xFF64748B)
 }
@@ -91,9 +94,11 @@ fun CodeBlockCard(
 
     val lines = remember(code) { code.lines() }
     val lineCount = lines.size
+    val isDiff = normalized == "diff"
     val canCollapse = lineCount > COLLAPSE_THRESHOLD_LINES
     var expanded by remember(code) { mutableStateOf(!canCollapse) }
     var wrapLines by remember { mutableStateOf(false) }
+    var showLineNumbers by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -148,6 +153,21 @@ fun CodeBlockCard(
                 Spacer(Modifier.weight(1f))
                 Surface(
                     shape = RoundedCornerShape(7.dp),
+                    color = if (showLineNumbers) StatusBlueBg else Color.Transparent,
+                    border = BorderStroke(1.dp, if (showLineNumbers) StatusBlueBorder else border),
+                    modifier = Modifier.clickable { showLineNumbers = !showLineNumbers },
+                ) {
+                    Text(
+                        "行号",
+                        fontSize = 10.sp,
+                        color = if (showLineNumbers) PrimaryBlue else TextMuted,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+                Spacer(Modifier.width(5.dp))
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
                     color = if (wrapLines) StatusBlueBg else Color.Transparent,
                     border = BorderStroke(1.dp, if (wrapLines) StatusBlueBorder else border),
                     modifier = Modifier.clickable { wrapLines = !wrapLines },
@@ -181,22 +201,95 @@ fun CodeBlockCard(
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = border)
-            val contentModifier = if (wrapLines) {
-                Modifier.fillMaxWidth()
-            } else {
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            val displayedLines = remember(displayedCode) { displayedCode.lines() }
+            val lineAnnotated = remember(annotated, displayedCode, showLineNumbers, isDiff) {
+                if (!showLineNumbers || isDiff) emptyList()
+                else {
+                    val out = ArrayList<AnnotatedString>(displayedLines.size)
+                    var offset = 0
+                    for (line in displayedLines) {
+                        val end = (offset + line.length).coerceAtMost(annotated.length)
+                        out.add(if (offset <= end) annotated.subSequence(offset, end) else AnnotatedString(line))
+                        offset = (end + 1).coerceAtMost(annotated.length)
+                    }
+                    out
+                }
             }
-            Box(modifier = contentModifier) {
-                SelectionContainer {
-                    Text(
-                        text = annotated,
-                        color = codeText,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = (12.4f * fontScale).sp,
-                        lineHeight = (18.8f * fontScale).sp,
-                        softWrap = wrapLines,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
+            val gutterChars = remember(lineCount) { lineCount.toString().length.coerceAtLeast(2) }
+            val gutterWidth = (gutterChars * 8 + 10).dp
+
+            if (!isDiff && !showLineNumbers) {
+                val contentModifier = if (wrapLines) {
+                    Modifier.fillMaxWidth()
+                } else {
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                }
+                Box(modifier = contentModifier) {
+                    SelectionContainer {
+                        Text(
+                            text = annotated,
+                            color = codeText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = (12.4f * fontScale).sp,
+                            lineHeight = (18.8f * fontScale).sp,
+                            softWrap = wrapLines,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            } else {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val minW = maxWidth
+                    val scrollMod = if (wrapLines) Modifier.fillMaxWidth()
+                    else Modifier.horizontalScroll(rememberScrollState()).widthIn(min = minW)
+                    SelectionContainer {
+                        Column(modifier = scrollMod.padding(vertical = 8.dp)) {
+                            displayedLines.forEachIndexed { idx, rawLine ->
+                                val diffStyle = if (isDiff) diffLineStyle(rawLine, dark, codeText) else null
+                                val rowBg = diffStyle?.bg ?: Color.Transparent
+                                val rowFg = diffStyle?.fg ?: codeText
+                                Row(
+                                    modifier = (if (wrapLines) Modifier.fillMaxWidth() else Modifier.widthIn(min = minW))
+                                        .background(rowBg)
+                                        .padding(horizontal = 10.dp, vertical = 0.5.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    if (showLineNumbers) {
+                                        DisableSelection {
+                                            Text(
+                                                text = (idx + 1).toString(),
+                                                color = TextMuted.copy(alpha = 0.72f),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = (11f * fontScale).sp,
+                                                lineHeight = (18.8f * fontScale).sp,
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                                modifier = Modifier.width(gutterWidth).padding(end = 8.dp),
+                                            )
+                                        }
+                                    }
+                                    if (isDiff) {
+                                        Text(
+                                            text = rawLine.ifEmpty { " " },
+                                            color = rowFg,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = (12.2f * fontScale).sp,
+                                            lineHeight = (18.8f * fontScale).sp,
+                                            softWrap = wrapLines,
+                                        )
+                                    } else {
+                                        Text(
+                                            text = lineAnnotated.getOrNull(idx) ?: AnnotatedString(rawLine),
+                                            color = codeText,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = (12.4f * fontScale).sp,
+                                            lineHeight = (18.8f * fontScale).sp,
+                                            softWrap = wrapLines,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (canCollapse) {

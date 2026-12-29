@@ -359,12 +359,30 @@ class MonitorService : Service() {
                     }
                 }
                 val pendingCount = bridge.pendingPrompts.value.values.sumOf { it.size }
-                val runningTitle = bridge.devices.value
-                    .flatMap { it.recent }
-                    .firstOrNull { it.bool("running") == true }
-                    ?.str("title").orEmpty()
+                val firstPendingKey = bridge.pendingPrompts.value.entries.firstOrNull { it.value.isNotEmpty() }?.key
+                val firstRunningPair = bridge.devices.value
+                    .asSequence()
+                    .flatMap { dev -> dev.recent.asSequence().map { dev to it } }
+                    .firstOrNull { (_, s) -> s.bool("running") == true }
+                val runningTitle = firstRunningPair?.second?.str("title").orEmpty()
+                var targetDevId = ""
+                var targetSid = ""
+                var targetTitle = ""
+                if (firstPendingKey != null) {
+                    val sep = firstPendingKey.indexOf('|')
+                    if (sep > 0 && sep < firstPendingKey.length - 1) {
+                        targetDevId = firstPendingKey.substring(0, sep)
+                        targetSid = firstPendingKey.substring(sep + 1)
+                        targetTitle = bridge.getDevice(targetDevId)?.recent
+                            ?.firstOrNull { it.str("id") == targetSid }?.str("title").orEmpty()
+                    }
+                } else if (firstRunningPair != null) {
+                    targetDevId = firstRunningPair.first.id
+                    targetSid = firstRunningPair.second.str("id")
+                    targetTitle = runningTitle
+                }
                 com.codex.remote.settings.SettingsRepo.get(this)
-                    .saveWidgetStatus(pendingCount, runningTitle)
+                    .saveWidgetStatus(pendingCount, runningTitle, targetDevId, targetSid, targetTitle)
                 com.codex.remote.widget.RemoteWidget.update(this)
                 RemoteTileService.update(this)
             } catch (_: Exception) {

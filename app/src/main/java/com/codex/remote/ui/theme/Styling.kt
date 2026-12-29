@@ -33,28 +33,53 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 与启动器图标一致的蓝 → 靛紫品牌渐变 */
-val BrandGradient = Brush.linearGradient(
-    listOf(Color(0xFF2563EB), Color(0xFF4F46E5), Color(0xFF6D3FD6)),
-)
-val BrandButtonGradient = Brush.linearGradient(
-    listOf(Color(0xFF2563EB), Color(0xFF4F46E5)),
-)
+/** 与启动器图标一致的品牌渐变（支持海蓝 / 靛紫 / 翠绿强调色） */
+val BrandGradient: Brush
+    @Composable get() = when (LocalAccentColor.current) {
+        "indigo" -> Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF6366F1), Color(0xFF7C3AED)))
+        "emerald" -> Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF0D9488), Color(0xFF0284C7)))
+        else -> Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF4F46E5), Color(0xFF6D3FD6)))
+    }
+val BrandButtonGradient: Brush
+    @Composable get() = when (LocalAccentColor.current) {
+        "indigo" -> Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF7C3AED)))
+        "emerald" -> Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF0D9488)))
+        else -> Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF4F46E5)))
+    }
 val BrandSoftGradient: Brush
-    @Composable get() = if (LocalDarkTheme.current)
-        Brush.linearGradient(listOf(Color(0xFF142038), Color(0xFF192240)))
-    else Brush.linearGradient(listOf(Color(0xFFF5F9FF), Color(0xFFF3F4FF)))
+    @Composable get() {
+        val dark = LocalDarkTheme.current
+        return when (LocalAccentColor.current) {
+            "indigo" -> if (dark) Brush.linearGradient(listOf(Color(0xFF191B3A), Color(0xFF1F1D42)))
+            else Brush.linearGradient(listOf(Color(0xFFF5F3FF), Color(0xFFEEF2FF)))
+            "emerald" -> if (dark) Brush.linearGradient(listOf(Color(0xFF0E2924), Color(0xFF0F2630)))
+            else Brush.linearGradient(listOf(Color(0xFFECFDF5), Color(0xFFF0FDFA)))
+            else -> if (dark) Brush.linearGradient(listOf(Color(0xFF142038), Color(0xFF192240)))
+            else Brush.linearGradient(listOf(Color(0xFFF5F9FF), Color(0xFFF3F4FF)))
+        }
+    }
 
-val HeroGradient = Brush.linearGradient(
-    listOf(Color(0xFF1D4ED8), Color(0xFF3B4FD8), Color(0xFF5B3FD6)),
-)
+val HeroGradient: Brush
+    @Composable get() = when (LocalAccentColor.current) {
+        "indigo" -> Brush.linearGradient(listOf(Color(0xFF4338CA), Color(0xFF5B21B6), Color(0xFF6D28D9)))
+        "emerald" -> Brush.linearGradient(listOf(Color(0xFF047857), Color(0xFF0F766E), Color(0xFF0369A1)))
+        else -> Brush.linearGradient(listOf(Color(0xFF1D4ED8), Color(0xFF3B4FD8), Color(0xFF5B3FD6)))
+    }
 val OfflineHeroGradient = Brush.linearGradient(
     listOf(Color(0xFF475569), Color(0xFF334155)),
 )
 val UserBubbleGradient: Brush
-    @Composable get() = if (LocalDarkTheme.current)
-        Brush.linearGradient(listOf(Color(0xFF1B3459), Color(0xFF23325C)))
-    else Brush.linearGradient(listOf(Color(0xFFE7F1FF), Color(0xFFEEF0FF)))
+    @Composable get() {
+        val dark = LocalDarkTheme.current
+        return when (LocalAccentColor.current) {
+            "indigo" -> if (dark) Brush.linearGradient(listOf(Color(0xFF232552), Color(0xFF2A245B)))
+            else Brush.linearGradient(listOf(Color(0xFFEEF2FF), Color(0xFFF3E8FF)))
+            "emerald" -> if (dark) Brush.linearGradient(listOf(Color(0xFF123B32), Color(0xFF133640)))
+            else Brush.linearGradient(listOf(Color(0xFFECFDF5), Color(0xFFE6FFFA)))
+            else -> if (dark) Brush.linearGradient(listOf(Color(0xFF1B3459), Color(0xFF23325C)))
+            else Brush.linearGradient(listOf(Color(0xFFE7F1FF), Color(0xFFEEF0FF)))
+        }
+    }
 
 val HeaderSoftGradient: Brush
     @Composable get() = if (LocalDarkTheme.current)
@@ -83,7 +108,11 @@ fun Modifier.softCardShadow(elevation: Dp = 2.dp): Modifier = this.shadow(
 /* ---------- 语义化浅/深色表面与状态 Token ---------- */
 
 val PrimaryFill: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF2563EB) else Color(0xFF2563EB)
+    @Composable get() = when (LocalAccentColor.current) {
+        "indigo" -> Color(0xFF4F46E5)
+        "emerald" -> Color(0xFF059669)
+        else -> Color(0xFF2563EB)
+    }
 
 val SurfaceSubtle: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF1C2940) else Color(0xFFF1F5F9)
@@ -100,12 +129,33 @@ val DisabledContent: Color
 val SubtleChevron: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF475569) else Color(0xFFCBD5E1)
 val SelectedRowBg: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF1A3052) else Color(0xFFF0F7FF)
+    @Composable get() {
+        val dark = LocalDarkTheme.current
+        return when (LocalAccentColor.current) {
+            "indigo" -> if (dark) Color(0xFF242450) else Color(0xFFEEF2FF)
+            "emerald" -> if (dark) Color(0xFF10352C) else Color(0xFFECFDF5)
+            else -> if (dark) Color(0xFF1A3052) else Color(0xFFF0F7FF)
+        }
+    }
 
 val UserBubbleBorder: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF2E5080) else Color(0xFFC7DBFF)
+    @Composable get() {
+        val dark = LocalDarkTheme.current
+        return when (LocalAccentColor.current) {
+            "indigo" -> if (dark) Color(0xFF3F3E7A) else Color(0xFFC7D2FE)
+            "emerald" -> if (dark) Color(0xFF1F5D4E) else Color(0xFFA7F3D0)
+            else -> if (dark) Color(0xFF2E5080) else Color(0xFFC7DBFF)
+        }
+    }
 val StreamBorderColor: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF2E558A) else Color(0xFFBFD7FF)
+    @Composable get() {
+        val dark = LocalDarkTheme.current
+        return when (LocalAccentColor.current) {
+            "indigo" -> if (dark) Color(0xFF4338CA) else Color(0xFFC7D2FE)
+            "emerald" -> if (dark) Color(0xFF059669) else Color(0xFFA7F3D0)
+            else -> if (dark) Color(0xFF2E558A) else Color(0xFFBFD7FF)
+        }
+    }
 
 val CodeCardBg: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF0D1526) else Color(0xFFF8FAFC)
@@ -164,11 +214,32 @@ val StatusGreenText: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF4ADE80) else Color(0xFF15803D)
 
 val StatusBlueBg: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF142A4C) else Color(0xFFEFF6FF)
+    @Composable get() {
+        val dark = LocalDarkTheme.current
+        return when (LocalAccentColor.current) {
+            "indigo" -> if (dark) Color(0xFF1F2149) else Color(0xFFEEF2FF)
+            "emerald" -> if (dark) Color(0xFF0F2F28) else Color(0xFFECFDF5)
+            else -> if (dark) Color(0xFF142A4C) else Color(0xFFEFF6FF)
+        }
+    }
 val StatusBlueBorder: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF25467A) else Color(0xFFDBEAFE)
+    @Composable get() {
+        val dark = LocalDarkTheme.current
+        return when (LocalAccentColor.current) {
+            "indigo" -> if (dark) Color(0xFF393A78) else Color(0xFFC7D2FE)
+            "emerald" -> if (dark) Color(0xFF1D5C4C) else Color(0xFFA7F3D0)
+            else -> if (dark) Color(0xFF25467A) else Color(0xFFDBEAFE)
+        }
+    }
 val StatusBlueText: Color
-    @Composable get() = if (LocalDarkTheme.current) Color(0xFF93C5FD) else Color(0xFF2563EB)
+    @Composable get() {
+        val dark = LocalDarkTheme.current
+        return when (LocalAccentColor.current) {
+            "indigo" -> if (dark) Color(0xFFC7D2FE) else Color(0xFF4F46E5)
+            "emerald" -> if (dark) Color(0xFF6EE7B7) else Color(0xFF059669)
+            else -> if (dark) Color(0xFF93C5FD) else Color(0xFF2563EB)
+        }
+    }
 
 val StatusSlateBg: Color
     @Composable get() = if (LocalDarkTheme.current) Color(0xFF1C2940) else Color(0xFFF1F5F9)

@@ -91,6 +91,7 @@ data class ChatMsgUi(
     val imageIds: List<String>,
     val imageUrls: List<String>,
     val pending: Boolean = false,
+    val createdAt: Long = 0L,
 )
 
 private fun formatPromptNotice(w: String?): String = w ?: ""
@@ -500,6 +501,7 @@ class ChatController(
                     content = m.str("content"),
                     imageIds = imageIds,
                     imageUrls = urls,
+                    createdAt = m.long("createdAt") ?: 0L,
                 )
             )
         }
@@ -509,6 +511,7 @@ class ChatController(
                     id = opt.localId, role = "user", isUser = true, author = "你",
                     content = opt.text, imageIds = emptyList(), imageUrls = emptyList(),
                     pending = opt.localId !in confirmedOptimisticIds,
+                    createdAt = System.currentTimeMillis(),
                 )
             )
         }
@@ -1047,17 +1050,41 @@ fun ChatScreen(
     var fullSearchHits by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var fullSearchBusy by remember { mutableStateOf(false) }
     var fullSearchError by remember { mutableStateOf("") }
+    var outlineOpen by remember { mutableStateOf(false) }
+    var confirmStopArmed by remember { mutableStateOf(false) }
+    var viewingQueued by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingQuickPrompt by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(confirmStopArmed, controller.isRunning) {
+        if (!controller.isRunning) confirmStopArmed = false
+        else if (confirmStopArmed) {
+            delay(3000L)
+            confirmStopArmed = false
+        }
+    }
+    val settings = remember { com.codex.remote.settings.SettingsRepo.get(context) }
+    val voiceLang by settings.voiceLangFlow.collectAsStateWithLifecycle()
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         for (u in uris.take(4)) controller.addImage(context, u)
     }
-    val launchVoice = rememberVoiceInput { spoken ->
-        val sep = if (controller.inputText.isBlank()) "" else " "
-        controller.onInputChange(controller.inputText + sep + spoken)
+    val launchVoice = rememberVoiceInput(lang = voiceLang) { spoken ->
+        val cur = controller.inputText
+        val sep = when {
+            cur.isBlank() -> ""
+            cur.endsWith("\n") || cur.endsWith(" ") -> ""
+            else -> " "
+        }
+        controller.onInputChange(cur + sep + spoken)
     }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchPos by remember { mutableIntStateOf(0) }
     var highlightMsgId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(highlightMsgId) {
+        if (highlightMsgId != null) {
+            delay(2500L)
+            highlightMsgId = null
+        }
+    }
     val channelOk by bridge.connected.collectAsStateWithLifecycle()
     val reconnecting by bridge.reconnecting.collectAsStateWithLifecycle()
 
@@ -1138,6 +1165,11 @@ fun ChatScreen(
                             }
                             DropdownMenu(expanded = sessionMenuOpen, onDismissRequest = { sessionMenuOpen = false }) {
                                 DropdownMenuItem(
+                                    text = { Text("提问目录", fontSize = 13.sp) },
+                                    enabled = controller.messages.any { it.isUser },
+                                    onClick = { sessionMenuOpen = false; outlineOpen = true },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("搜正文（跨会话）", fontSize = 13.sp) },
                                     onClick = { sessionMenuOpen = false; fullSearchOpen = true; fullSearchError = "" },
                                 )
@@ -1156,7 +1188,11 @@ fun ChatScreen(
                                     )
                                 }
                                 DropdownMenuItem(
-                                    text = { Text("导出会话", fontSize = 13.sp) },
+                                    text = { Text("复制整段 Markdown", fontSize = 13.sp) },
+                                    onClick = { sessionMenuOpen = false; SessionExport.copyMarkdown(context, controller.sessionTitle, controller.messages) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("导出会话（含时间）", fontSize = 13.sp) },
                                     onClick = { sessionMenuOpen = false; SessionExport.share(context, controller.sessionTitle, controller.messages) },
                                 )
                             }
@@ -1225,6 +1261,26 @@ fun ChatScreen(
                         TextButton(onClick = { goSearch(1) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("↓", fontSize = 14.sp, color = PrimaryBlue, fontWeight = FontWeight.Bold) }
                         TextButton(onClick = { searchOpen = false; searchQuery = ""; highlightMsgId = null }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("关闭", fontSize = 11.5.sp, color = TextMuted) }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "仅搜已加载的 ${controller.messages.size} 条消息",
+                            fontSize = 10.5.sp,
+                            color = TextMuted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (controller.nextCursor != null) {
+                            Text(
+                                if (controller.loadingOlder) "加载中…" else "加载更早",
+                                fontSize = 10.5.sp,
+                                color = PrimaryBlue,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.clickable(enabled = !controller.loadingOlder) { controller.onLoadOlder() },
+                            )
+                        }
+                    }
                 }
                 HorizontalDivider(thickness = 1.dp, color = BorderLight)
             }
@@ -1240,21 +1296,50 @@ fun ChatScreen(
                     ) {
                     AnimatedVisibility(visible = controller.sendStatus.isNotEmpty()) {
                         val st = controller.sendStatus
+                        val isErrorStatus = st.contains("失败") || st.contains("未确认") || st.contains("连接未就绪") || st.contains("超时")
                         val stColor = when {
                             st.contains("已接收") || st.contains("已确认") || st.contains("已插入") || st.contains("已提交") -> SuccessGreen
                             st.contains("失败") || st.contains("未确认") || st.contains("过大") -> DangerRed
                             st.contains("排队") || st.contains("待核对") -> WarnAmber
                             else -> TextMuted
                         }
-                        Text(
-                            st,
-                            fontSize = 11.sp,
-                            color = stColor,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(bottom = 3.dp, start = 4.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp, start = 4.dp, end = 4.dp),
+                        ) {
+                            Text(
+                                st,
+                                fontSize = 11.sp,
+                                color = stColor,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isErrorStatus) {
+                                Spacer(Modifier.width(6.dp))
+                                Surface(
+                                    shape = PillShape,
+                                    color = StatusBlueBg,
+                                    border = BorderStroke(1.dp, StatusBlueBorder),
+                                    modifier = Modifier.clip(PillShape).clickable {
+                                        if (controller.inputText.isNotBlank() && st.contains("连接未就绪")) {
+                                            controller.onSend()
+                                        } else {
+                                            controller.refreshAll()
+                                        }
+                                    },
+                                ) {
+                                    Text(
+                                        if (controller.inputText.isNotBlank() && st.contains("连接未就绪")) "重试" else "核对",
+                                        fontSize = 10.sp,
+                                        color = PrimaryBlue,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                     val effPrompts = controller.effectivePrompts()
                     if (controller.promptNotice.isNotEmpty() && effPrompts.isEmpty()) {
@@ -1309,11 +1394,25 @@ fun ChatScreen(
                             )
                             Surface(
                                 shape = PillShape,
-                                color = StatusRedBadgeBg,
-                                border = BorderStroke(1.dp, StatusRedBorder),
-                                modifier = Modifier.clickable { controller.onStopRun() },
+                                color = if (confirmStopArmed) DangerRed else StatusRedBadgeBg,
+                                border = BorderStroke(1.dp, if (confirmStopArmed) DangerRed else StatusRedBorder),
+                                modifier = Modifier.clip(PillShape).clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (confirmStopArmed) {
+                                        confirmStopArmed = false
+                                        controller.onStopRun()
+                                    } else {
+                                        confirmStopArmed = true
+                                    }
+                                },
                             ) {
-                                Text("■ 停止", fontSize = 11.sp, color = DangerRed, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                                Text(
+                                    if (confirmStopArmed) "确认停止?" else "■ 停止",
+                                    fontSize = 11.sp,
+                                    color = if (confirmStopArmed) Color.White else DangerRed,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
                             }
                         }
                     }
@@ -1332,12 +1431,16 @@ fun ChatScreen(
                                     shape = PillShape,
                                     color = StatusOrangeBg,
                                     border = BorderStroke(1.dp, StatusOrangeBorder),
+                                    modifier = Modifier.clip(PillShape).clickable { viewingQueued = qid to qtext },
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 9.dp, end = 2.dp, top = 1.dp, bottom = 1.dp)) {
                                         Text(qtext, fontSize = 11.5.sp, color = StatusOrangeText, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp))
                                         Text(
                                             "×", fontSize = 14.sp, color = StatusAmberText, fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.clickable { controller.onRemoveQueued(qid) }.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            modifier = Modifier.clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                controller.onRemoveQueued(qid)
+                                            }.padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
                                     }
                                 }
@@ -1524,12 +1627,37 @@ fun ChatScreen(
 
             items(count = controller.messages.size, key = { controller.messages[it].id }) { idx ->
                 val m = controller.messages[idx]
+                val prevCreatedAt = if (idx > 0) controller.messages[idx - 1].createdAt else 0L
+                val showDayDivider = m.createdAt > 0L && (idx == 0 || (prevCreatedAt > 0L && !sameCalendarDay(prevCreatedAt, m.createdAt)))
                 val onQuote: (String) -> Unit = { text ->
                     val snippet = text.take(80).replace("\n", " ")
                     val prefix = "引用「$snippet」：\n"
                     controller.onInputChange(prefix + controller.inputText)
                 }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                if (showDayDivider) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = PillShape,
+                            color = SurfaceSubtle,
+                            border = SoftBorder,
+                        ) {
+                            Text(
+                                fmtDayLabel(m.createdAt),
+                                fontSize = 10.5.sp,
+                                color = TextMuted,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
                 if (m.isUser) {
+                    val isLongUser = remember(m.content) { m.content.length > 420 || m.content.count { it == '\n' } >= 10 }
+                    var userExpanded by remember(m.id) { mutableStateOf(!isLongUser) }
                     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                         Box(modifier = Modifier.fillMaxWidth(0.9f)) {
                             Surface(
@@ -1538,6 +1666,7 @@ fun ChatScreen(
                                 border = if (highlightMsgId == m.id) BorderStroke(2.dp, WarnAmber)
                                     else BorderStroke(1.dp, UserBubbleBorder),
                                 modifier = Modifier.fillMaxWidth()
+                                    .animateContentSize()
                                     .background(UserBubbleGradient, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp))
                                     .pointerInput(m.id) {
                                         detectTapGestures(onLongPress = {
@@ -1547,7 +1676,31 @@ fun ChatScreen(
                                     },
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
-                                    MarkdownText(m.content, isUser = true)
+                                    if (isLongUser && !userExpanded) {
+                                        Text(
+                                            m.content,
+                                            color = BubbleUserText,
+                                            fontSize = (13.6f * LocalChatFontScale.current).sp,
+                                            lineHeight = (19.5f * LocalChatFontScale.current).sp,
+                                            maxLines = 6,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    } else {
+                                        MarkdownText(m.content, isUser = true)
+                                    }
+                                    if (isLongUser) {
+                                        Text(
+                                            if (userExpanded) "收起 ▲" else "展开全文（${m.content.lines().size} 行）▼",
+                                            fontSize = 11.sp,
+                                            color = PrimaryBlue,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .padding(top = 6.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable { userExpanded = !userExpanded }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        )
+                                    }
                                     MessageImages(m.imageUrls) { urls, i -> viewerUrls = urls; viewerIndex = i }
                                 }
                             }
@@ -1557,10 +1710,13 @@ fun ChatScreen(
                                 onDismiss = { messageMenuFor = null },
                                 onQuote = onQuote,
                                 onSelectText = { selectTextContent = it },
+                                onRefill = { controller.onInputChange(it) },
                             )
                         }
                         if (m.pending) {
                             Text("发送中…", fontSize = 10.5.sp, color = WarnAmber, modifier = Modifier.padding(end = 4.dp, top = 3.dp))
+                        } else if (m.createdAt > 0L) {
+                            Text(fmtShortTime(m.createdAt), fontSize = 10.sp, color = TextMuted.copy(alpha = 0.72f), modifier = Modifier.padding(end = 4.dp, top = 2.dp))
                         }
                     }
                 } else {
@@ -1589,7 +1745,12 @@ fun ChatScreen(
                                         contentAlignment = Alignment.Center,
                                     ) { Text("C", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold) }
                                     Spacer(Modifier.width(8.dp))
-                                    Text(m.author, fontSize = 12.sp, color = TextMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text(m.author, fontSize = 12.sp, color = TextMuted, fontWeight = FontWeight.SemiBold)
+                                    if (m.createdAt > 0L) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(fmtShortTime(m.createdAt), fontSize = 10.sp, color = TextMuted.copy(alpha = 0.72f))
+                                    }
+                                    Spacer(Modifier.weight(1f))
                                     if (m.content.isNotBlank()) {
                                         Surface(
                                             shape = RoundedCornerShape(7.dp),
@@ -1641,6 +1802,7 @@ fun ChatScreen(
                             onSelectText = { selectTextContent = it },
                         )
                     }
+                }
                 }
             }
 
@@ -1709,8 +1871,69 @@ fun ChatScreen(
 
     if (quickSheetOpen) {
         QuickPromptsSheet(
-            onPick = { controller.onInputChange(it) },
+            onPick = { picked ->
+                if (controller.inputText.isBlank()) {
+                    controller.onInputChange(picked)
+                } else {
+                    pendingQuickPrompt = picked
+                }
+            },
             onDismiss = { quickSheetOpen = false },
+        )
+    }
+
+    pendingQuickPrompt?.let { picked ->
+        AlertDialog(
+            onDismissRequest = { pendingQuickPrompt = null },
+            containerColor = CardWhite,
+            title = { Text("插入快捷指令", color = TextMain, fontWeight = FontWeight.Bold) },
+            text = { Text("当前输入框已有草稿，要如何插入这条指令？\n\n${picked.take(120)}", color = TextMain, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cur = controller.inputText
+                    val sep = if (cur.endsWith("\n") || cur.endsWith(" ")) "" else "\n"
+                    controller.onInputChange(cur + sep + picked)
+                    pendingQuickPrompt = null
+                }) { Text("追加到末尾", color = PrimaryBlue, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        controller.onInputChange(picked)
+                        pendingQuickPrompt = null
+                    }) { Text("替换现有", color = DangerRed) }
+                    TextButton(onClick = { pendingQuickPrompt = null }) { Text("取消", color = TextMuted) }
+                }
+            },
+        )
+    }
+
+    viewingQueued?.let { (qid, qtext) ->
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { viewingQueued = null },
+            containerColor = CardWhite,
+            title = { Text("排队消息全文", color = TextMain, fontWeight = FontWeight.Bold) },
+            text = {
+                Box(modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    SelectionContainer { Text(qtext, fontSize = 13.5.sp, color = TextMain, lineHeight = 20.sp) }
+                }
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(qtext))
+                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                        viewingQueued = null
+                    }) { Text("复制", color = PrimaryBlue) }
+                    TextButton(onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        controller.onRemoveQueued(qid)
+                        viewingQueued = null
+                    }) { Text("撤回排队", color = DangerRed, fontWeight = FontWeight.SemiBold) }
+                }
+            },
+            dismissButton = { TextButton(onClick = { viewingQueued = null }) { Text("关闭", color = TextMuted) } },
         )
     }
 
@@ -1845,6 +2068,57 @@ fun ChatScreen(
                 }) { Text("归档", color = DangerRed) }
             },
             dismissButton = { TextButton(onClick = { confirmArchive = false }) { Text("取消") } },
+        )
+    }
+
+    if (outlineOpen) {
+        val userEntries = controller.messages.mapIndexedNotNull { idx, msg ->
+            if (msg.isUser) idx to msg else null
+        }
+        AlertDialog(
+            onDismissRequest = { outlineOpen = false },
+            containerColor = CardWhite,
+            title = { Text("提问目录（${userEntries.size}）", color = TextMain, fontWeight = FontWeight.Bold) },
+            text = {
+                if (userEntries.isEmpty()) {
+                    Text("当前暂无提问记录", fontSize = 12.5.sp, color = TextMuted)
+                } else {
+                    Column(modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                        userEntries.forEachIndexed { qNo, (msgIdx, msg) ->
+                            val preview = msg.content.replace(Regex("\\s+"), " ").trim().take(72).ifEmpty { "[附件]" }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        outlineOpen = false
+                                        val header = (if (controller.nextCursor != null) 1 else 0) +
+                                            (if (controller.loadingInitial && controller.messages.isEmpty()) 1 else 0)
+                                        highlightMsgId = msg.id
+                                        scope.launch {
+                                            try { listState.animateScrollToItem(header + msgIdx) } catch (_: Exception) {}
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    StatusPill("#${qNo + 1}", StatusBlueBg, PrimaryBlue, fontSize = 10.sp)
+                                    Spacer(Modifier.width(6.dp))
+                                    if (msg.createdAt > 0L) {
+                                        Text(fmtDateTime(msg.createdAt), fontSize = 10.5.sp, color = TextMuted)
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(preview, fontSize = 12.5.sp, color = TextMain, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { outlineOpen = false }) { Text("关闭", color = PrimaryBlue) }
+            },
         )
     }
 
@@ -2027,6 +2301,7 @@ private fun MessageActionMenu(
     onDismiss: () -> Unit,
     onQuote: (String) -> Unit,
     onSelectText: (String) -> Unit,
+    onRefill: ((String) -> Unit)? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -2046,6 +2321,15 @@ private fun MessageActionMenu(
                 onDismiss()
             },
         )
+        if (onRefill != null) {
+            DropdownMenuItem(
+                text = { Text("重新填入输入框", fontSize = 13.sp) },
+                onClick = {
+                    onRefill(content)
+                    onDismiss()
+                },
+            )
+        }
         DropdownMenuItem(
             text = { Text("引用到输入框", fontSize = 13.sp) },
             onClick = {

@@ -32,6 +32,7 @@ object CodeTokenizer {
             "gradle", "groovy" -> "groovy"
             "ruby", "rb" -> "ruby"
             "toml", "ini", "conf" -> "toml"
+            "diff", "patch", "udiff" -> "diff"
             else -> l
         }
     }

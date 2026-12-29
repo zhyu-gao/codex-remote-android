@@ -7,11 +7,20 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.codex.remote.MainActivity
 import com.codex.remote.R
 import com.codex.remote.settings.SettingsRepo
+
+data class NotificationHealth(
+    val appEnabled: Boolean,
+    val approvalEnabled: Boolean,
+    val taskDoneEnabled: Boolean,
+    val serviceEnabled: Boolean,
+    val ignoringBatteryOpt: Boolean,
+)
 
 object Notifier {
     const val CHANNEL_APPROVAL = "codex_approval"
@@ -22,6 +31,54 @@ object Notifier {
     private const val NOTIF_ID_APPROVAL = 2001
     private const val NOTIF_ID_TASK_DONE = 2002
     private const val NOTIF_ID_RESULT = 2003
+    private const val NOTIF_ID_TEST = 2004
+
+    fun checkHealth(context: Context): NotificationHealth {
+        ensureChannels(context)
+        val appEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        fun chEnabled(id: String): Boolean {
+            if (Build.VERSION.SDK_INT < 26 || nm == null) return appEnabled
+            val ch = nm.getNotificationChannel(id) ?: return appEnabled
+            return ch.importance != NotificationManager.IMPORTANCE_NONE
+        }
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoring = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        return NotificationHealth(
+            appEnabled = appEnabled,
+            approvalEnabled = appEnabled && chEnabled(CHANNEL_APPROVAL),
+            taskDoneEnabled = appEnabled && chEnabled(CHANNEL_TASK_DONE),
+            serviceEnabled = appEnabled && chEnabled(CHANNEL_SERVICE),
+            ignoringBatteryOpt = ignoring,
+        )
+    }
+
+    fun sendTestNotification(context: Context): Boolean {
+        val health = checkHealth(context)
+        if (!health.appEnabled) return false
+        val open = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context, 9001, open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_TASK_DONE)
+            .setSmallIcon(R.drawable.ic_stat_remote)
+            .setContentTitle("Codex Remote 测试通知")
+            .setContentText("如果你看到了这条消息，说明通知渠道工作正常。")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        return try {
+            NotificationManagerCompat.from(context).notify("test_notification", NOTIF_ID_TEST, n)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < 26) return

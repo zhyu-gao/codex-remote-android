@@ -97,3 +97,29 @@ fun highlightToSpanned(code: String, lang: String, dark: Boolean = false): CharS
     }
     return sb
 }
+
+internal data class DiffLineStyle(val bg: Color, val fg: Color)
+
+internal fun diffLineStyle(line: String, dark: Boolean, defaultFg: Color): DiffLineStyle = when {
+    line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ") || line.startsWith("index ") ->
+        DiffLineStyle(
+            bg = if (dark) Color(0xFF1E293B) else Color(0xFFF1F5F9),
+            fg = if (dark) Color(0xFFCBD5E1) else Color(0xFF334155),
+        )
+    line.startsWith("@@") ->
+        DiffLineStyle(
+            bg = if (dark) Color(0xFF172554) else Color(0xFFEFF6FF),
+            fg = if (dark) Color(0xFF93C5FD) else Color(0xFF1D4ED8),
+        )
+    line.startsWith("+") ->
+        DiffLineStyle(
+            bg = if (dark) Color(0xFF103320) else Color(0xFFEAFBEF),
+            fg = if (dark) Color(0xFF86EFAC) else Color(0xFF166534),
+        )
+    line.startsWith("-") ->
+        DiffLineStyle(
+            bg = if (dark) Color(0xFF3D161A) else Color(0xFFFFEBE9),
+            fg = if (dark) Color(0xFFFCA5A5) else Color(0xFF991B1B),
+        )
+    else -> DiffLineStyle(bg = Color.Transparent, fg = defaultFg)
+}

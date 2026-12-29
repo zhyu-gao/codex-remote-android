@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -53,6 +56,7 @@ private fun saveCustoms(prefs: android.content.SharedPreferences, items: List<Qu
 fun QuickPromptsSheet(
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
+    manageOnly: Boolean = false,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -62,6 +66,7 @@ fun QuickPromptsSheet(
     var editingIdx by remember { mutableStateOf<Int?>(null) }
     var draftTitle by remember { mutableStateOf("") }
     var draftText by remember { mutableStateOf("") }
+    var filterQuery by remember { mutableStateOf("") }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -81,8 +86,39 @@ fun QuickPromptsSheet(
                 Spacer(Modifier.width(8.dp))
                 Text("快捷指令", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)
             }
-            Text("点击填入输入框，支持添加和编辑自定义提示词", fontSize = 11.5.sp, color = TextMuted, modifier = Modifier.padding(top = 3.dp))
+            Text(
+                if (manageOnly) "管理预设与自定义提示词（在聊天页「+」中一键填入）" else "点击填入输入框，支持添加和编辑自定义提示词",
+                fontSize = 11.5.sp,
+                color = TextMuted,
+                modifier = Modifier.padding(top = 3.dp),
+            )
             Spacer(Modifier.height(10.dp))
+            val totalPrompts = customs.size + PRESETS.size
+            val fq = filterQuery.trim()
+            if (totalPrompts > 6) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it },
+                    placeholder = { Text("筛选快捷指令…", fontSize = 12.sp, color = TextMuted) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp)) },
+                    trailingIcon = {
+                        if (filterQuery.isNotEmpty()) {
+                            IconButton(onClick = { filterQuery = "" }) {
+                                Icon(Icons.Filled.Clear, contentDescription = "清除", tint = TextMuted, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = PillShape,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                )
+            }
+            val shownCustoms = customs.mapIndexedNotNull { idx, q ->
+                if (fq.isEmpty() || q.title.contains(fq, ignoreCase = true) || q.text.contains(fq, ignoreCase = true)) idx to q else null
+            }
+            val shownPresets = PRESETS.filter { q ->
+                fq.isEmpty() || q.title.contains(fq, ignoreCase = true) || q.text.contains(fq, ignoreCase = true)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -90,23 +126,28 @@ fun QuickPromptsSheet(
                     .verticalScroll(rememberScrollState())
                     .animateContentSize(),
             ) {
-                if (customs.isNotEmpty()) {
+                if (fq.isNotEmpty() && shownCustoms.isEmpty() && shownPresets.isEmpty()) {
+                    Text("没有匹配的快捷指令", fontSize = 12.5.sp, color = TextMuted, modifier = Modifier.padding(vertical = 18.dp))
+                }
+                if (shownCustoms.isNotEmpty()) {
                     Text(
-                        "自定义 · ${customs.size}",
+                        "自定义 · ${shownCustoms.size}",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = PrimaryBlue,
                         modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
                     )
-                    for ((customIndex, q) in customs.withIndex()) {
+                    for ((customIndex, q) in shownCustoms) {
                         QuickPromptRow(
                             title = q.title,
                             text = q.text,
                             isCustom = true,
                             onPick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onPick(q.text)
-                                onDismiss()
+                                if (!manageOnly) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onPick(q.text)
+                                    onDismiss()
+                                }
                             },
                             onEdit = {
                                 editingIdx = customIndex
@@ -121,24 +162,28 @@ fun QuickPromptsSheet(
                             },
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "预设指令 · ${PRESETS.size}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = TextMuted,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    )
+                    if (shownPresets.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "预设指令 · ${shownPresets.size}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = TextMuted,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
                 }
-                for (q in PRESETS) {
+                for (q in shownPresets) {
                     QuickPromptRow(
                         title = q.title,
                         text = q.text,
                         isCustom = false,
                         onPick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onPick(q.text)
-                            onDismiss()
+                            if (!manageOnly) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPick(q.text)
+                                onDismiss()
+                            }
                         },
                         onEdit = {},
                         onDelete = {},

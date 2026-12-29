@@ -1,6 +1,7 @@
 package com.codex.remote.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -28,7 +29,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,6 +91,7 @@ fun UsageScreen(
     var loadingOv by remember { mutableStateOf(false) }
     var metrics by remember { mutableStateOf<List<MetricCard>>(emptyList()) }
     var breakdown by remember { mutableStateOf<TokenBreakdown?>(null) }
+    var reqHealth by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var ovUnavailable by remember { mutableStateOf("") }
     var sessionInfo by remember { mutableStateOf("") }
     var incomplete by remember { mutableStateOf(false) }
@@ -95,11 +100,15 @@ fun UsageScreen(
     var loadingLogs by remember { mutableStateOf(false) }
     var logsRows by remember { mutableStateOf<List<LogRowUi>>(emptyList()) }
     var logsCursor by remember { mutableStateOf<String?>(null) }
+    var logFilter by remember { mutableStateOf("all") }
+    var expandedLogId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf("") }
 
     var switchDialogOpen by remember { mutableStateOf(false) }
     var pickThread by remember { mutableStateOf(threadId) }
     val haptic = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     suspend fun loadOverview() {
         loadingOv = true
@@ -132,6 +141,7 @@ fun UsageScreen(
                 }
                 metrics = emptyList()
                 breakdown = null
+                reqHealth = null
             } else if (ov != null) {
                 ovUnavailable = ""
                 val sess = ov.obj("session")
@@ -164,6 +174,7 @@ fun UsageScreen(
                             output = output,
                         )
                     } else null
+                    reqHealth = if (succ + fail > 0L) succ to fail else null
                     metrics = listOf(
                         MetricCard("请求次数", fmtCount(reqs), "成功率 $successRate · 失败 $fail", succPct?.toFloat(), Color(0xFF16A34A)),
                         MetricCard("缓存命中率", cacheRate, "缓存 ${fmtTokens(cached)} tokens", cachePct?.toFloat(), Color(0xFF4F46E5)),
@@ -511,6 +522,11 @@ fun UsageScreen(
                         TokenBreakdownCard(bd)
                     }
 
+                    reqHealth?.let { (okCnt, failCnt) ->
+                        Spacer(Modifier.height(10.dp))
+                        RequestHealthCard(okCnt, failCnt)
+                    }
+
                     if (error.isNotEmpty()) Text(error, color = DangerRed, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                     Spacer(Modifier.height(20.dp))
                 }
@@ -537,32 +553,61 @@ fun UsageScreen(
                         UsagePill("今日", period == "today") { period = "today" }
                         UsagePill("近 7 天", period == "week") { period = "week" }
                     }
+                    val okCount = remember(logsRows) { logsRows.count { it.ok } }
+                    val failCount = remember(logsRows) { logsRows.count { !it.ok } }
+                    val shownLogs = remember(logsRows, logFilter) {
+                        when (logFilter) {
+                            "ok" -> logsRows.filter { it.ok }
+                            "fail" -> logsRows.filter { !it.ok }
+                            else -> logsRows
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        UsagePill("全部 ${logsRows.size}", logFilter == "all") { logFilter = "all" }
+                        UsagePill("成功 $okCount", logFilter == "ok") { logFilter = "ok" }
+                        UsagePill("失败 $failCount", logFilter == "fail") { logFilter = "fail" }
+                    }
                     if (error.isNotEmpty()) Text(error, color = DangerRed, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(vertical = 8.dp),
                     ) {
-                        if (!loadingLogs && logsRows.isEmpty() && error.isEmpty()) {
+                        if (!loadingLogs && shownLogs.isEmpty() && error.isEmpty()) {
                             item {
                                 Surface(shape = CardShape, color = CardWhite, border = SoftBorder, modifier = Modifier.fillMaxWidth()) {
                                     EmptyStateView(
                                         glyph = "≡",
-                                        title = "暂无请求记录",
-                                        subtitle = "当前时间范围内还没有通过本地号池的请求",
-                                        actionLabel = "刷新试试",
-                                        onAction = { scope.launch { loadLogs(false) } },
+                                        title = if (logsRows.isEmpty()) "暂无请求记录" else "当前筛选下无记录",
+                                        subtitle = if (logsRows.isEmpty()) "当前时间范围内还没有通过本地号池的请求" else "可切回「全部」查看其余请求",
+                                        actionLabel = if (logsRows.isEmpty()) "刷新试试" else "显示全部",
+                                        onAction = {
+                                            if (logsRows.isEmpty()) scope.launch { loadLogs(false) } else logFilter = "all"
+                                        },
                                     )
                                 }
                             }
                         }
-                        items(count = logsRows.size, key = { logsRows[it].id }) { idx ->
-                            val r = logsRows[idx]
+                        items(count = shownLogs.size, key = { shownLogs[it].id }) { idx ->
+                            val r = shownLogs[idx]
+                            val isExp = expandedLogId == r.id
                             Surface(
                                 shape = InnerCardShape,
                                 color = CardWhite,
                                 border = SoftBorder,
-                                modifier = Modifier.fillMaxWidth().softCardShadow(1.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .softCardShadow(1.dp)
+                                    .clip(InnerCardShape)
+                                    .animateContentSize()
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        expandedLogId = if (isExp) null else r.id
+                                    },
                             ) {
                                 Column(modifier = Modifier.padding(12.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -594,10 +639,33 @@ fun UsageScreen(
                                                 r.error,
                                                 fontSize = 11.5.sp,
                                                 color = StatusRedText,
-                                                maxLines = 3,
+                                                maxLines = if (isExp) Int.MAX_VALUE else 3,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                             )
+                                        }
+                                    }
+                                    if (isExp) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("点击可收起", fontSize = 10.5.sp, color = TextMuted, modifier = Modifier.weight(1f))
+                                            Surface(
+                                                shape = PillShape,
+                                                color = StatusBlueBg,
+                                                border = BorderStroke(1.dp, StatusBlueBorder),
+                                                modifier = Modifier.clip(PillShape).clickable {
+                                                    val detail = buildString {
+                                                        append("${r.timeText} · ${r.statusText}\n")
+                                                        append("账号：${r.accountName} · 模型：${r.model}\n")
+                                                        append("${r.latencyText}\n${r.tokenText}")
+                                                        if (r.error.isNotEmpty()) append("\n错误：${r.error}")
+                                                    }
+                                                    clipboard.setText(AnnotatedString(detail))
+                                                    android.widget.Toast.makeText(context, "已复制请求详情", android.widget.Toast.LENGTH_SHORT).show()
+                                                },
+                                            ) {
+                                                Text("复制详情", fontSize = 10.5.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp))
+                                            }
                                         }
                                     }
                                 }
@@ -715,5 +783,49 @@ private fun UsagePill(
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
+    }
+}
+
+@Composable
+private fun RequestHealthCard(okCount: Long, failCount: Long) {
+    val total = (okCount + failCount).coerceAtLeast(1L)
+    val okFrac by animateFloatAsState(
+        targetValue = (okCount.toFloat() / total.toFloat()).coerceIn(0f, 1f),
+        animationSpec = tween(550),
+        label = "req-health-ok",
+    )
+    Surface(
+        shape = InnerCardShape,
+        color = CardWhite,
+        border = SoftBorder,
+        modifier = Modifier.fillMaxWidth().softCardShadow(1.dp),
+    ) {
+        Column(modifier = Modifier.padding(13.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("请求成功率分布", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.weight(1f))
+                Text("${fmtCount(total)} 次", fontSize = 11.sp, color = TextMuted)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().height(10.dp).clip(PillShape).background(if (failCount > 0L) DangerRed.copy(alpha = 0.78f) else SurfaceSubtle),
+            ) {
+                if (okFrac > 0f) {
+                    Box(modifier = Modifier.fillMaxWidth(okFrac).fillMaxHeight().background(SuccessGreen))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).background(SuccessGreen, CircleShape))
+                    Spacer(Modifier.width(5.dp))
+                    Text("成功 ${fmtCount(okCount)}", fontSize = 11.5.sp, color = TextMain)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).background(DangerRed, CircleShape))
+                    Spacer(Modifier.width(5.dp))
+                    Text("失败 ${fmtCount(failCount)}", fontSize = 11.5.sp, color = TextMain)
+                }
+            }
+        }
     }
 }

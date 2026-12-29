@@ -19,23 +19,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.codex.remote.net.AuthRepo
 import com.codex.remote.net.RemoteBridge
+import com.codex.remote.notify.Notifier
 import com.codex.remote.protocol.bool
 import com.codex.remote.protocol.long
 import com.codex.remote.protocol.str
 import com.codex.remote.settings.SettingsRepo
+import com.codex.remote.ui.components.QuickPromptsSheet
 import com.codex.remote.ui.theme.*
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,13 +56,32 @@ fun SettingsScreen(
     onLogout: () -> Unit,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
     val devices by bridge.devices.collectAsStateWithLifecycle()
     val theme by settings.themeFlow.collectAsStateWithLifecycle()
+    val accent by settings.accentColorFlow.collectAsStateWithLifecycle()
     val fontMode by settings.chatFontScaleFlow.collectAsStateWithLifecycle()
+    val voiceLang by settings.voiceLangFlow.collectAsStateWithLifecycle()
     val predictionsEnabled by settings.predictionsFlow.collectAsStateWithLifecycle()
+    var notifHealth by remember { mutableStateOf(Notifier.checkHealth(context)) }
+    var quickSheetOpen by remember { mutableStateOf(false) }
+    var cacheBytes by remember { mutableLongStateOf(calcCacheBytes(context)) }
+    var draftCount by remember { mutableIntStateOf(SettingsRepo.getDraftCount(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifHealth = Notifier.checkHealth(context)
+                cacheBytes = calcCacheBytes(context)
+                draftCount = SettingsRepo.getDraftCount(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     var lock by remember { mutableStateOf(settings.appLockEnabled) }
     var secure by remember { mutableStateOf(settings.secureScreen) }
     var dnd by remember { mutableStateOf(settings.dndEnabled) }
@@ -241,6 +268,78 @@ fun SettingsScreen(
 
                     Spacer(Modifier.height(14.dp))
                     HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                    Spacer(Modifier.height(12.dp))
+
+                    Text("主题强调色", fontSize = 13.sp, color = TextMain, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        val accents = listOf(
+                            Triple("blue", "海蓝", Color(0xFF2563EB)),
+                            Triple("indigo", "靛紫", Color(0xFF4F46E5)),
+                            Triple("emerald", "翠绿", Color(0xFF059669)),
+                        )
+                        for ((value, label, swatch) in accents) {
+                            val sel = accent == value
+                            Surface(
+                                shape = PillShape,
+                                color = if (sel) StatusBlueBg else StatusSlateBg,
+                                border = BorderStroke(1.dp, if (sel) swatch else BorderLight),
+                                modifier = Modifier.weight(1f).clip(PillShape).clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    settings.accentColor = value
+                                },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                ) {
+                                    Box(Modifier.size(9.dp).background(swatch, CircleShape))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        label,
+                                        fontSize = 12.sp,
+                                        color = if (sel) TextMain else TextMuted,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
+                    Spacer(Modifier.height(12.dp))
+
+                    Text("语音听写语言", fontSize = 13.sp, color = TextMain, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        val langs = listOf("zh-CN" to "中文", "en-US" to "English", "" to "跟随系统")
+                        for ((value, label) in langs) {
+                            val sel = voiceLang == value
+                            Surface(
+                                shape = PillShape,
+                                color = if (sel) StatusBlueBg else StatusSlateBg,
+                                border = BorderStroke(1.dp, if (sel) PrimaryBlue else BorderLight),
+                                modifier = Modifier.weight(1f).clip(PillShape).clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    settings.voiceLang = value
+                                },
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                                    Text(
+                                        label,
+                                        fontSize = 12.sp,
+                                        color = if (sel) PrimaryBlue else TextMuted,
+                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = DividerSoft)
                     Spacer(Modifier.height(8.dp))
                     SwitchRow(
                         title = "自动推荐下一句",
@@ -248,6 +347,20 @@ fun SettingsScreen(
                         checked = predictionsEnabled,
                         onCheckedChange = { settings.predictionsEnabled = it },
                     )
+                    HorizontalDivider(thickness = 0.5.dp, color = DividerSoft, modifier = Modifier.padding(top = 8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { quickSheetOpen = true }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("管理快捷指令", fontSize = 13.5.sp, color = TextMain, fontWeight = FontWeight.Medium)
+                            Text("添加、编辑或删除自定义常用提示词", fontSize = 11.5.sp, color = TextMuted)
+                        }
+                        Text("›", fontSize = 18.sp, color = SubtleChevron)
+                    }
                 }
             }
 
@@ -286,6 +399,81 @@ fun SettingsScreen(
             }
 
             item {
+                SettingsCard(title = "通知与后台状态") {
+                    HealthRow("系统通知总开关", notifHealth.appEnabled)
+                    HealthRow("审批请求提醒渠道", notifHealth.approvalEnabled)
+                    HealthRow("任务完成提醒渠道", notifHealth.taskDoneEnabled)
+                    HealthRow("电池优化白名单（后台保活）", notifHealth.ignoringBatteryOpt, warnWhenFalse = true)
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            shape = PillShape,
+                            color = PrimaryFill,
+                            modifier = Modifier.weight(1f).clip(PillShape).clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val ok = Notifier.sendTestNotification(context)
+                                status = if (ok) "已发送测试通知，请查看通知栏" else "发送失败：请先开启系统通知权限"
+                            },
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Text("测试通知", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Surface(
+                            shape = PillShape,
+                            color = StatusBlueBg,
+                            border = BorderStroke(1.dp, StatusBlueBorder),
+                            modifier = Modifier.weight(1f).clip(PillShape).clickable {
+                                try {
+                                    context.startActivity(
+                                        android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        },
+                                    )
+                                } catch (_: Exception) {
+                                    status = "请到系统设置中开启通知"
+                                }
+                            },
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Text("通知设置", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        Surface(
+                            shape = PillShape,
+                            color = StatusSlateBg,
+                            border = BorderStroke(1.dp, BorderLight),
+                            modifier = Modifier.weight(1f).clip(PillShape).clickable {
+                                try {
+                                    context.startActivity(
+                                        android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        },
+                                    )
+                                } catch (_: Exception) {
+                                    try {
+                                        context.startActivity(
+                                            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = android.net.Uri.parse("package:${context.packageName}")
+                                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            },
+                                        )
+                                    } catch (_: Exception) {
+                                        status = "请到系统设置将本应用设为后台无限制"
+                                    }
+                                }
+                            },
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Text("电池保活", fontSize = 12.sp, color = TextMain, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
                 SettingsCard(title = "通知免打扰") {
                     SwitchRow(
                         title = "免打扰时段",
@@ -298,31 +486,54 @@ fun SettingsScreen(
                     )
                     if (dnd) {
                         Spacer(Modifier.height(10.dp))
+                        fun pickTime(current: String, onPicked: (String) -> Unit) {
+                            val parts = current.split(":")
+                            val initH = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 23
+                            val initM = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+                            android.app.TimePickerDialog(
+                                context,
+                                { _, h, m -> onPicked(String.format(java.util.Locale.CHINA, "%02d:%02d", h, m)) },
+                                initH,
+                                initM,
+                                true,
+                            ).show()
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("从", fontSize = 12.sp, color = TextMuted)
-                            OutlinedTextField(
-                                value = dndStart,
-                                onValueChange = { dndStart = it; settings.dndStart = it },
-                                singleLine = true,
+                            Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.width(86.dp),
-                                placeholder = { Text("23:00", fontSize = 12.sp, color = TextMuted) },
-                            )
+                                color = SurfaceElevated,
+                                border = BorderStroke(1.dp, BorderLight),
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                                    pickTime(dndStart) { dndStart = it; settings.dndStart = it }
+                                },
+                            ) {
+                                Text(
+                                    dndStart.ifBlank { "23:00" },
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextMain,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                )
+                            }
                             Text("到", fontSize = 12.sp, color = TextMuted)
-                            OutlinedTextField(
-                                value = dndEnd,
-                                onValueChange = { dndEnd = it; settings.dndEnd = it },
-                                singleLine = true,
+                            Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.width(86.dp),
-                                placeholder = { Text("08:00", fontSize = 12.sp, color = TextMuted) },
-                            )
-                        }
-                        val timeRegex = remember { Regex("^([01]\\d|2[0-3]):[0-5]\\d$") }
-                        val invalidTime = !timeRegex.matches(dndStart.trim()) || !timeRegex.matches(dndEnd.trim())
-                        if (invalidTime) {
-                            Spacer(Modifier.height(6.dp))
-                            Text("请输入 24 小时制格式（如 23:00）", fontSize = 11.sp, color = WarnAmber)
+                                color = SurfaceElevated,
+                                border = BorderStroke(1.dp, BorderLight),
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                                    pickTime(dndEnd) { dndEnd = it; settings.dndEnd = it }
+                                },
+                            ) {
+                                Text(
+                                    dndEnd.ifBlank { "08:00" },
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextMain,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                )
+                            }
+                            Text("点击选择", fontSize = 11.sp, color = TextMuted)
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -421,12 +632,39 @@ fun SettingsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = pairCode,
-                            onValueChange = { pairCode = it.uppercase().take(32) },
-                            placeholder = { Text("固定码", fontSize = 12.sp, color = TextMuted) },
+                            onValueChange = { pairCode = formatPairCode(it) },
+                            placeholder = { Text("XXXX-XXXX-XXXX-XXXX", fontSize = 11.5.sp, color = TextMuted) },
+                            trailingIcon = {
+                                if (pairCode.isNotEmpty()) {
+                                    Text(
+                                        "×",
+                                        fontSize = 15.sp,
+                                        color = TextMuted,
+                                        modifier = Modifier.clickable { pairCode = "" }.padding(horizontal = 8.dp),
+                                    )
+                                }
+                            },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f),
                         )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = StatusBlueBg,
+                            border = BorderStroke(1.dp, StatusBlueBorder),
+                            modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                                val pasted = clipboard.getText()?.text.orEmpty()
+                                val fmt = formatPairCode(pasted)
+                                if (fmt.isNotEmpty()) {
+                                    pairCode = fmt
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                } else {
+                                    status = "剪贴板中没有可用的固定码"
+                                }
+                            },
+                        ) {
+                            Text("粘贴", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp))
+                        }
                         Button(
                             onClick = {
                                 scope.launch {
@@ -463,6 +701,35 @@ fun SettingsScreen(
                                 Text(d.name, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 TextButton(onClick = { confirmUnbind = d.id }) { Text("解绑", fontSize = 12.sp, color = DangerRed) }
                             }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsCard(title = "本地存储与缓存") {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("临时文件与快照缓存", fontSize = 13.5.sp, color = TextMain, fontWeight = FontWeight.Medium)
+                            Text(
+                                "占用 ${fmtByteSize(cacheBytes)} · 未发送草稿 $draftCount 条（清理不退出登录）",
+                                fontSize = 11.5.sp,
+                                color = TextMuted,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                        Surface(
+                            shape = PillShape,
+                            color = StatusBlueBg,
+                            border = BorderStroke(1.dp, StatusBlueBorder),
+                            modifier = Modifier.clip(PillShape).clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clearAppCaches(context)
+                                cacheBytes = calcCacheBytes(context)
+                                status = "已清理临时导出文件、更新包与快照缓存"
+                            },
+                        ) {
+                            Text("清理", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                         }
                     }
                 }
@@ -510,6 +777,14 @@ fun SettingsScreen(
             item { Spacer(Modifier.height(16.dp)) }
         }
         }
+    }
+
+    if (quickSheetOpen) {
+        QuickPromptsSheet(
+            onPick = {},
+            onDismiss = { quickSheetOpen = false },
+            manageOnly = true,
+        )
     }
 
     if (pwdDialog) {
@@ -617,18 +892,27 @@ private fun ChangePasswordDialog(auth: AuthRepo, onDismiss: () -> Unit, onDone: 
     var confirm by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var showPwd by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val visual = if (showPwd) VisualTransformation.None else PasswordVisualTransformation()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardWhite,
-        title = { Text("修改密码", color = TextMain, fontWeight = FontWeight.Bold) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("修改密码", color = TextMain, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton(onClick = { showPwd = !showPwd }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                    Text(if (showPwd) "隐藏" else "显示", fontSize = 12.sp, color = PrimaryBlue)
+                }
+            }
+        },
         text = {
             Column {
                 OutlinedTextField(
                     value = current, onValueChange = { current = it },
                     label = { Text("当前密码") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = visual,
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                 )
@@ -636,7 +920,7 @@ private fun ChangePasswordDialog(auth: AuthRepo, onDismiss: () -> Unit, onDone: 
                 OutlinedTextField(
                     value = next, onValueChange = { next = it },
                     label = { Text("新密码（至少 12 位）") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = visual,
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                 )
@@ -644,7 +928,7 @@ private fun ChangePasswordDialog(auth: AuthRepo, onDismiss: () -> Unit, onDone: 
                 OutlinedTextField(
                     value = confirm, onValueChange = { confirm = it },
                     label = { Text("确认新密码") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = visual,
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
                 )
@@ -673,4 +957,56 @@ private fun ChangePasswordDialog(auth: AuthRepo, onDismiss: () -> Unit, onDone: 
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = TextMuted) } },
     )
+}
+
+@Composable
+private fun HealthRow(label: String, ok: Boolean, warnWhenFalse: Boolean = false) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 12.5.sp, color = TextMain, modifier = Modifier.weight(1f))
+        val bg = when {
+            ok -> StatusGreenBg
+            warnWhenFalse -> StatusAmberBg
+            else -> StatusRedBg
+        }
+        val fg = when {
+            ok -> StatusGreenText
+            warnWhenFalse -> StatusAmberText
+            else -> StatusRedText
+        }
+        StatusPill(if (ok) "已开启" else if (warnWhenFalse) "建议开启" else "未开启", bg, fg, fontSize = 10.5.sp)
+    }
+}
+
+private fun formatPairCode(raw: String): String {
+    val clean = raw.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }.take(16)
+    return clean.chunked(4).joinToString("-")
+}
+
+private fun dirSize(dir: File?): Long {
+    if (dir == null || !dir.exists()) return 0L
+    if (dir.isFile) return dir.length()
+    return dir.listFiles()?.sumOf { dirSize(it) } ?: 0L
+}
+
+private fun calcCacheBytes(context: android.content.Context): Long {
+    val shareDir = File(context.cacheDir, "share")
+    val updatesExt = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "updates")
+    val snapRaw = context.getSharedPreferences("codex_remote_cache", android.content.Context.MODE_PRIVATE)
+        .getString("cached_devices_v1", "").orEmpty().toByteArray(Charsets.UTF_8).size.toLong()
+    return dirSize(shareDir) + dirSize(updatesExt) + snapRaw
+}
+
+private fun clearAppCaches(context: android.content.Context) {
+    runCatching { File(context.cacheDir, "share").deleteRecursively() }
+    runCatching {
+        val updatesExt = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "updates")
+        updatesExt.deleteRecursively()
+    }
+    runCatching {
+        context.getSharedPreferences("codex_remote_cache", android.content.Context.MODE_PRIVATE)
+            .edit().clear().apply()
+    }
 }
