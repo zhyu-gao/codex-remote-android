@@ -1,5 +1,6 @@
 package com.codex.remote.ui.theme
 
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -21,8 +22,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -306,6 +309,146 @@ fun BrandMark(
                 color = Color(0xFF7DD3FC),
                 fontWeight = FontWeight.Bold,
             )
+        }
+    }
+}
+
+/** 浅/深色自适应微光骨架块 */
+@Composable
+fun shimmerBrush(): Brush {
+    val dark = LocalDarkTheme.current
+    val base = if (dark) Color(0xFF1A263D) else Color(0xFFE9EEF5)
+    val highlight = if (dark) Color(0xFF263858) else Color(0xFFF6F8FC)
+    val transition = rememberInfiniteTransition(label = "shimmer")
+    val shift by transition.animateFloat(
+        initialValue = -300f,
+        targetValue = 900f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "shimmer-offset",
+    )
+    return Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(shift, 0f),
+        end = Offset(shift + 360f, 180f),
+    )
+}
+
+@Composable
+fun ShimmerBlock(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(8.dp),
+    brush: Brush = shimmerBrush(),
+) {
+    Box(modifier = modifier.clip(shape).background(brush))
+}
+
+/** 首页 / 项目会话列表加载骨架屏 */
+@Composable
+fun SessionListSkeleton(count: Int = 4, modifier: Modifier = Modifier) {
+    val brush = shimmerBrush()
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        repeat(count) { idx ->
+            Surface(
+                shape = InnerCardShape,
+                color = CardWhite,
+                border = SoftBorder,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ShimmerBlock(Modifier.size(36.dp), RoundedCornerShape(11.dp), brush)
+                    Spacer(Modifier.width(11.dp))
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        ShimmerBlock(
+                            Modifier.fillMaxWidth(if (idx % 2 == 0) 0.72f else 0.56f).height(13.dp),
+                            RoundedCornerShape(6.dp),
+                            brush,
+                        )
+                        ShimmerBlock(Modifier.fillMaxWidth(0.38f).height(10.dp), RoundedCornerShape(5.dp), brush)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    ShimmerBlock(Modifier.width(42.dp).height(22.dp), PillShape, brush)
+                }
+            }
+        }
+    }
+}
+
+/** 聊天页首次加载气泡骨架屏 */
+@Composable
+fun ChatLoadingSkeleton(modifier: Modifier = Modifier) {
+    val brush = shimmerBrush()
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // 用户气泡占位
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp),
+                color = StatusBlueBg,
+                border = BorderStroke(1.dp, StatusBlueBorder),
+                modifier = Modifier.fillMaxWidth(0.66f),
+            ) {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    ShimmerBlock(Modifier.fillMaxWidth(0.88f).height(12.dp), RoundedCornerShape(6.dp), brush)
+                    ShimmerBlock(Modifier.fillMaxWidth(0.55f).height(12.dp), RoundedCornerShape(6.dp), brush)
+                }
+            }
+        }
+        // AI 卡片占位
+        repeat(2) { i ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = CardWhite,
+                border = SoftBorder,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ShimmerBlock(Modifier.size(22.dp), RoundedCornerShape(7.dp), brush)
+                        Spacer(Modifier.width(8.dp))
+                        ShimmerBlock(Modifier.width(58.dp).height(11.dp), RoundedCornerShape(5.dp), brush)
+                    }
+                    ShimmerBlock(Modifier.fillMaxWidth(0.95f).height(12.dp), RoundedCornerShape(6.dp), brush)
+                    ShimmerBlock(Modifier.fillMaxWidth(if (i == 0) 0.82f else 0.7f).height(12.dp), RoundedCornerShape(6.dp), brush)
+                    if (i == 0) {
+                        ShimmerBlock(Modifier.fillMaxWidth().height(56.dp), RoundedCornerShape(10.dp), brush)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 用量统计卡片骨架屏 */
+@Composable
+fun UsageSkeletonGrid(modifier: Modifier = Modifier) {
+    val brush = shimmerBrush()
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        repeat(2) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                repeat(2) {
+                    Surface(
+                        shape = InnerCardShape,
+                        color = CardWhite,
+                        border = SoftBorder,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ShimmerBlock(Modifier.width(54.dp).height(10.dp), RoundedCornerShape(5.dp), brush)
+                            ShimmerBlock(Modifier.width(82.dp).height(22.dp), RoundedCornerShape(7.dp), brush)
+                            ShimmerBlock(Modifier.fillMaxWidth().height(5.dp), PillShape, brush)
+                            ShimmerBlock(Modifier.fillMaxWidth(0.75f).height(10.dp), RoundedCornerShape(5.dp), brush)
+                        }
+                    }
+                }
+            }
         }
     }
 }

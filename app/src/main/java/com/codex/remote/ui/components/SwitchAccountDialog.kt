@@ -1,5 +1,7 @@
 package com.codex.remote.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,6 +100,11 @@ private fun buildSwitchRows(accounts: JsonObject?): List<SwitchRowUi> {
 @Composable
 private fun QuotaBar(label: String, pct: Long, modifier: Modifier = Modifier) {
     val clamped = (pct.toFloat() / 100f).coerceIn(0f, 1f)
+    val animFill by animateFloatAsState(
+        targetValue = if (clamped > 0f) clamped.coerceAtLeast(0.03f) else 0f,
+        animationSpec = tween(520),
+        label = "quota-bar",
+    )
     val barColor = when {
         pct >= 50 -> SuccessGreen
         pct >= 20 -> WarnAmber
@@ -110,10 +119,10 @@ private fun QuotaBar(label: String, pct: Long, modifier: Modifier = Modifier) {
                 .clip(PillShape)
                 .background(SurfaceSubtle),
         ) {
-            if (clamped > 0f) {
+            if (animFill > 0f) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(clamped.coerceAtLeast(0.03f))
+                        .fillMaxWidth(animFill)
                         .height(5.dp)
                         .clip(PillShape)
                         .background(barColor),
@@ -136,6 +145,7 @@ fun SwitchAccountDialog(
     onSwitched: (label: String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     var driver by remember { mutableStateOf(initialDriver.ifEmpty { "codex" }) }
     var loading by remember { mutableStateOf(false) }
     var switchingRef by remember { mutableStateOf<String?>(null) }
@@ -277,12 +287,11 @@ fun SwitchAccountDialog(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                if (loading) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 12.dp)) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = PrimaryBlue)
-                        Spacer(Modifier.width(10.dp))
-                        Text("正在读取号池账号…", color = TextMuted, fontSize = 13.sp)
-                    }
+                if (loading && rows.isEmpty()) {
+                    SessionListSkeleton(count = 3, modifier = Modifier.padding(vertical = 4.dp))
+                } else if (loading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp).clip(PillShape))
+                    Spacer(Modifier.height(6.dp))
                 }
                 if (unavailableHint.isNotEmpty()) {
                     Surface(
@@ -357,7 +366,14 @@ fun SwitchAccountDialog(
                 }
                 if (notice.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
-                    Text(notice, fontSize = 12.5.sp, color = if (error) DangerRed else PrimaryBlue)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(notice, fontSize = 12.5.sp, color = if (error) DangerRed else PrimaryBlue, modifier = Modifier.weight(1f))
+                        if (error && !loading) {
+                            TextButton(onClick = { loadAccounts() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text("重试", fontSize = 12.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
                 Text(
                     "仅影响该会话后续请求，不修改电脑默认登录账号",
@@ -378,6 +394,7 @@ fun SwitchAccountDialog(
             text = { Text("将「${sessionTitle}」后续请求切换至「${target.second}」？\n\n仅影响该会话下一条消息，不修改默认登录账号。", color = TextMain) },
             confirmButton = {
                 TextButton(onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     confirmTarget = null
                     doSwitch(target.first, target.second)
                 }) { Text("确认切换", color = PrimaryBlue, fontWeight = FontWeight.SemiBold) }

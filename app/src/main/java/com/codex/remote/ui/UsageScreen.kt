@@ -1,5 +1,11 @@
 package com.codex.remote.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,6 +27,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,6 +99,7 @@ fun UsageScreen(
 
     var switchDialogOpen by remember { mutableStateOf(false) }
     var pickThread by remember { mutableStateOf(threadId) }
+    val haptic = LocalHapticFeedback.current
 
     suspend fun loadOverview() {
         loadingOv = true
@@ -273,7 +283,10 @@ fun UsageScreen(
                                     else Modifier,
                                 )
                                 .background(if (sel) CardWhite else Color.Transparent, RoundedCornerShape(10.dp))
-                                .clickable { tab = idx }
+                                .clickable {
+                                    if (tab != idx) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    tab = idx
+                                }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -288,7 +301,13 @@ fun UsageScreen(
                 }
             }
 
-            if (tab == 0) {
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "usage-tabs",
+                modifier = Modifier.weight(1f),
+            ) { currentTab ->
+            if (currentTab == 0) {
                 Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp)) {
                     Text("选择要切号的会话（只影响该会话后续请求）：", fontSize = 12.5.sp, color = TextMuted)
                     val localSessions = (dev?.recent ?: emptyList()).filter { threadUuidFromSessionId(it.str("id")) != null }
@@ -374,7 +393,12 @@ fun UsageScreen(
                 }
             }
 
-            if (tab == 1) {
+            if (currentTab == 1) {
+                PullToRefreshBox(
+                    isRefreshing = loadingOv,
+                    onRefresh = { scope.launch { loadOverview() } },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -412,7 +436,10 @@ fun UsageScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    if (loadingOv) {
+                    if (loadingOv && metrics.isEmpty()) {
+                        UsageSkeletonGrid()
+                        Spacer(Modifier.height(10.dp))
+                    } else if (loadingOv) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp).clip(PillShape))
                         Spacer(Modifier.height(10.dp))
                     }
@@ -448,6 +475,11 @@ fun UsageScreen(
                                             Spacer(Modifier.height(6.dp))
                                             Text(m.value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1)
                                             if (m.progress != null) {
+                                                val animProgress by animateFloatAsState(
+                                                    targetValue = m.progress.coerceIn(0.02f, 1f),
+                                                    animationSpec = tween(550),
+                                                    label = "metric-bar",
+                                                )
                                                 Spacer(Modifier.height(7.dp))
                                                 Box(
                                                     modifier = Modifier
@@ -458,7 +490,7 @@ fun UsageScreen(
                                                 ) {
                                                     Box(
                                                         modifier = Modifier
-                                                            .fillMaxWidth(m.progress.coerceIn(0.02f, 1f))
+                                                            .fillMaxWidth(animProgress)
                                                             .height(5.dp)
                                                             .clip(PillShape)
                                                             .background(m.barColor),
@@ -482,9 +514,15 @@ fun UsageScreen(
                     if (error.isNotEmpty()) Text(error, color = DangerRed, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                     Spacer(Modifier.height(20.dp))
                 }
+                }
             }
 
-            if (tab == 2) {
+            if (currentTab == 2) {
+                PullToRefreshBox(
+                    isRefreshing = loadingLogs && logsRows.isEmpty(),
+                    onRefresh = { scope.launch { loadLogs(false) } },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -580,11 +618,13 @@ fun UsageScreen(
                                     modifier = Modifier.fillMaxWidth().wrapContentSize(Alignment.Center).padding(vertical = 8.dp),
                                 )
                             } else if (loadingLogs) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(PillShape))
+                                SessionListSkeleton(count = 4)
                             }
                         }
                     }
                 }
+                }
+            }
             }
         }
     }

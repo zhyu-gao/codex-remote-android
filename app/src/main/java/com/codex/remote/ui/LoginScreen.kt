@@ -10,6 +10,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,7 +20,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -34,6 +38,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(auth.getBase()) }
     var username by remember { mutableStateOf("") }
@@ -53,6 +58,7 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
             error = "请输入用户名和密码"
             return
         }
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         scope.launch {
             loading = true
             error = ""
@@ -158,6 +164,13 @@ fun LoginScreen(auth: AuthRepo, bridge: RemoteBridge, onLoginSuccess: () -> Unit
                                 value = username,
                                 onValueChange = { username = it },
                                 label = { Text("用户名") },
+                                trailingIcon = {
+                                    if (username.isNotEmpty() && !loading) {
+                                        IconButton(onClick = { username = "" }) {
+                                            Icon(Icons.Filled.Clear, contentDescription = "清除", tint = TextMuted, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),

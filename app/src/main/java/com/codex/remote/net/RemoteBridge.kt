@@ -22,6 +22,14 @@ data class RemoteInstance(
     val recent: List<JsonObject>,
 )
 
+data class RunningSignal(
+    val deviceId: String,
+    val sessionId: String,
+    val running: Boolean,
+    val title: String = "",
+    val fromSend: Boolean = false,
+)
+
 data class DeviceInfo(
     val id: String,
     val name: String,
@@ -72,6 +80,12 @@ class RemoteBridge(
 
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
+
+    private val _snapshotSeq = MutableStateFlow(0L)
+    val snapshotSeq: StateFlow<Long> = _snapshotSeq.asStateFlow()
+
+    private val _runningSignals = MutableSharedFlow<RunningSignal>(extraBufferCapacity = 64)
+    val runningSignals = _runningSignals.asSharedFlow()
 
     private val _events = MutableSharedFlow<JsonObject>(extraBufferCapacity = 128)
     val events = _events.asSharedFlow()
@@ -135,6 +149,17 @@ class RemoteBridge(
 
     fun pendingPromptCount(deviceId: String, sessionId: String): Int =
         _pendingPrompts.value[promptKey(deviceId, sessionId)].orEmpty().size
+
+    fun reportSessionRunning(
+        deviceId: String,
+        sessionId: String,
+        running: Boolean,
+        title: String = "",
+        fromSend: Boolean = false,
+    ) {
+        if (deviceId.isEmpty() || sessionId.isEmpty()) return
+        _runningSignals.tryEmit(RunningSignal(deviceId, sessionId, running, title, fromSend))
+    }
 
     // Raw state objects keyed by device id (mutated only on serial scope)
     private var rawDevices = listOf<JsonObject>()
@@ -250,7 +275,7 @@ class RemoteBridge(
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 scope.launch {
-                    if (!running || !isForeground) {
+                    if (!running || (!isForeground && !monitorMode)) {
                         try { webSocket.close(1000, "inactive") } catch (_: Exception) {}
                         connecting = false
                         return@launch
@@ -612,6 +637,7 @@ class RemoteBridge(
         val updatedDev = JsonObject(devMap)
         rawDevices = rawDevices.map { if (it.str("id") == id) updatedDev else it }
         emitState()
+        _snapshotSeq.value = _snapshotSeq.value + 1L
         persistCache()
     }
 

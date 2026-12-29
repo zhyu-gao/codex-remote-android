@@ -2,6 +2,7 @@ package com.codex.remote.ui
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -13,6 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
@@ -29,8 +32,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -371,6 +378,10 @@ fun DevicesScreen(
                             onOpenSession = { sid, title -> onOpenSession(cur.id, sid, title) },
                             onQuickSwitch = { threadId, title -> quickSwitch = Triple(cur.id, threadId, title) },
                         )
+                    }
+                } else if (!connected) {
+                    item(key = "skeleton") {
+                        SessionListSkeleton(count = 4)
                     }
                 } else if (connected) {
                     item(key = "empty") {
@@ -876,8 +887,10 @@ private fun DeviceContentCard(
         shape = CardShape,
         color = CardWhite,
         border = SoftBorder,
-        modifier = Modifier.fillMaxWidth().softCardShadow(2.dp),
+        modifier = Modifier.fillMaxWidth().softCardShadow(2.dp).animateContentSize(),
     ) {
+        val focusManager = LocalFocusManager.current
+        val haptic = LocalHapticFeedback.current
         Column(modifier = Modifier.padding(13.dp)) {
             if (!device.online) {
                 EmptyStateView(
@@ -943,6 +956,8 @@ private fun DeviceContentCard(
                 },
                 singleLine = true,
                 shape = PillShape,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = PrimaryBlue,
                     unfocusedBorderColor = BorderLight,
@@ -1104,7 +1119,10 @@ private fun DeviceContentCard(
                                 modifier = Modifier
                                     .size(32.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onToggleStar(sid, title) },
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleStar(sid, title)
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(

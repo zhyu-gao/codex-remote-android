@@ -1,6 +1,7 @@
 package com.codex.remote.ui.components
 
 import android.content.Context
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,7 +13,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,6 +55,7 @@ fun QuickPromptsSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val prefs = remember { context.getSharedPreferences("codex_remote_quick_prompts", Context.MODE_PRIVATE) }
     var customs by remember { mutableStateOf(loadCustoms(prefs)) }
     var dialogOpen by remember { mutableStateOf(false) }
@@ -79,80 +83,76 @@ fun QuickPromptsSheet(
             }
             Text("点击填入输入框，支持添加和编辑自定义提示词", fontSize = 11.5.sp, color = TextMuted, modifier = Modifier.padding(top = 3.dp))
             Spacer(Modifier.height(10.dp))
-            Column(modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                val all = PRESETS + customs
-                for ((idx, q) in all.withIndex()) {
-                    val isCustom = idx >= PRESETS.size
-                    val customIndex = idx - PRESETS.size
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = SurfaceElevated,
-                        border = SoftBorder,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onPick(q.text); onDismiss() }
-                                .padding(horizontal = 11.dp, vertical = 10.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        q.title,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TextMain,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    StatusPill(
-                                        if (isCustom) "自定义" else "预设",
-                                        if (isCustom) StatusBlueBg else StatusSlateBg,
-                                        if (isCustom) PrimaryBlue else TextMuted,
-                                        fontSize = 9.5.sp,
-                                    )
-                                }
-                                Text(
-                                    q.text,
-                                    fontSize = 11.sp,
-                                    color = TextMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 3.dp),
-                                )
-                            }
-                            if (isCustom) {
-                                TextButton(
-                                    onClick = {
-                                        editingIdx = customIndex
-                                        draftTitle = q.title
-                                        draftText = q.text
-                                        dialogOpen = true
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                ) { Text("编辑", fontSize = 11.sp, color = PrimaryBlue) }
-                                TextButton(
-                                    onClick = {
-                                        customs = customs.filterIndexed { i, _ -> i != customIndex }
-                                        saveCustoms(prefs, customs)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                ) { Text("删除", fontSize = 11.sp, color = DangerRed) }
-                            }
-                        }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
+                    .animateContentSize(),
+            ) {
+                if (customs.isNotEmpty()) {
+                    Text(
+                        "自定义 · ${customs.size}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = PrimaryBlue,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                    )
+                    for ((customIndex, q) in customs.withIndex()) {
+                        QuickPromptRow(
+                            title = q.title,
+                            text = q.text,
+                            isCustom = true,
+                            onPick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPick(q.text)
+                                onDismiss()
+                            },
+                            onEdit = {
+                                editingIdx = customIndex
+                                draftTitle = q.title
+                                draftText = q.text
+                                dialogOpen = true
+                            },
+                            onDelete = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                customs = customs.filterIndexed { i, _ -> i != customIndex }
+                                saveCustoms(prefs, customs)
+                            },
+                        )
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "预设指令 · ${PRESETS.size}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextMuted,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
                 }
-                Spacer(Modifier.height(6.dp))
+                for (q in PRESETS) {
+                    QuickPromptRow(
+                        title = q.title,
+                        text = q.text,
+                        isCustom = false,
+                        onPick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPick(q.text)
+                            onDismiss()
+                        },
+                        onEdit = {},
+                        onDelete = {},
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 Surface(
                     shape = PillShape,
                     color = StatusBlueBg,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(PillShape)
                         .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             editingIdx = null
                             draftTitle = ""
                             draftText = ""
@@ -206,6 +206,7 @@ fun QuickPromptsSheet(
                             customs + item
                         }
                         saveCustoms(prefs, customs)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         draftTitle = ""
                         draftText = ""
                         editingIdx = null
@@ -217,5 +218,70 @@ fun QuickPromptsSheet(
                 TextButton(onClick = { dialogOpen = false }) { Text("取消", color = TextMuted) }
             },
         )
+    }
+}
+
+@Composable
+private fun QuickPromptRow(
+    title: String,
+    text: String,
+    isCustom: Boolean,
+    onPick: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = SurfaceElevated,
+        border = SoftBorder,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onPick)
+                .padding(horizontal = 11.dp, vertical = 10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextMain,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    StatusPill(
+                        if (isCustom) "自定义" else "预设",
+                        if (isCustom) StatusBlueBg else StatusSlateBg,
+                        if (isCustom) PrimaryBlue else TextMuted,
+                        fontSize = 9.5.sp,
+                    )
+                }
+                Text(
+                    text,
+                    fontSize = 11.sp,
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+            if (isCustom) {
+                TextButton(
+                    onClick = onEdit,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) { Text("编辑", fontSize = 11.sp, color = PrimaryBlue) }
+                TextButton(
+                    onClick = onDelete,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) { Text("删除", fontSize = 11.sp, color = DangerRed) }
+            }
+        }
     }
 }

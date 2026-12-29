@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
@@ -20,8 +22,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,6 +70,8 @@ fun SessionsScreen(
     val pendingMap by bridge.pendingPrompts.collectAsStateWithLifecycle()
     val dev = devices.firstOrNull { it.id == deviceId }
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val haptic = LocalHapticFeedback.current
     val settings = remember { SettingsRepo.get(context) }
     val scope = rememberCoroutineScope()
     var keyword by remember { mutableStateOf("") }
@@ -176,6 +184,8 @@ fun SessionsScreen(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 shape = PillShape,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -264,7 +274,7 @@ fun SessionsScreen(
                             shape = InnerCardShape,
                             color = CardWhite,
                             border = SoftBorder,
-                            modifier = Modifier.fillMaxWidth().softCardShadow(1.dp),
+                            modifier = Modifier.fillMaxWidth().softCardShadow(1.dp).clip(InnerCardShape),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -333,7 +343,10 @@ fun SessionsScreen(
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { stars = settings.setStar(deviceId, sid, if (starred) "" else title) },
+                                        .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        stars = settings.setStar(deviceId, sid, if (starred) "" else title)
+                                    },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(

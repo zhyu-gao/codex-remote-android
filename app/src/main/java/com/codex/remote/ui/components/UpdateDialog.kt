@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -199,9 +201,14 @@ fun UpdateDialog(
                     Text("说明：安装包经 SHA256 强校验与系统签名校验，覆盖安装不会清除账号与数据。", fontSize = 11.5.sp, color = TextMuted, lineHeight = 16.sp)
 
                     if (downloading) {
+                        val animDownload by animateFloatAsState(
+                            targetValue = progress.coerceIn(0f, 1f),
+                            animationSpec = tween(260),
+                            label = "download-progress",
+                        )
                         Spacer(Modifier.height(12.dp))
                         LinearProgressIndicator(
-                            progress = { progress },
+                            progress = { animDownload },
                             modifier = Modifier.fillMaxWidth().height(7.dp).clip(PillShape),
                         )
                         Spacer(Modifier.height(5.dp))

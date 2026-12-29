@@ -1,5 +1,6 @@
 package com.codex.remote.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,12 +12,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,7 +48,9 @@ fun SettingsScreen(
     onLogout: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
     val devices by bridge.devices.collectAsStateWithLifecycle()
     val theme by settings.themeFlow.collectAsStateWithLifecycle()
     val fontMode by settings.chatFontScaleFlow.collectAsStateWithLifecycle()
@@ -106,8 +112,18 @@ fun SettingsScreen(
         },
         containerColor = BgLight,
     ) { inner ->
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true
+                refreshAccount()
+                bridge.refresh()
+                scope.launch { kotlinx.coroutines.delay(700); refreshing = false }
+            },
+            modifier = Modifier.fillMaxSize().padding(inner),
+        ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(inner).padding(horizontal = 12.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
@@ -148,7 +164,10 @@ fun SettingsScreen(
                                 shape = PillShape,
                                 color = if (sel) PrimaryFill else StatusSlateBg,
                                 border = if (sel) null else BorderStroke(1.dp, BorderLight),
-                                modifier = Modifier.weight(1f).clickable { settings.themeMode = value },
+                                modifier = Modifier.weight(1f).clip(PillShape).clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    settings.themeMode = value
+                                },
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -183,7 +202,10 @@ fun SettingsScreen(
                                 shape = PillShape,
                                 color = if (sel) StatusBlueBg else StatusSlateBg,
                                 border = BorderStroke(1.dp, if (sel) PrimaryBlue else BorderLight),
-                                modifier = Modifier.weight(1f).clickable { settings.chatFontScale = value },
+                                modifier = Modifier.weight(1f).clip(PillShape).clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    settings.chatFontScale = value
+                                },
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -296,6 +318,12 @@ fun SettingsScreen(
                                 placeholder = { Text("08:00", fontSize = 12.sp, color = TextMuted) },
                             )
                         }
+                        val timeRegex = remember { Regex("^([01]\\d|2[0-3]):[0-5]\\d$") }
+                        val invalidTime = !timeRegex.matches(dndStart.trim()) || !timeRegex.matches(dndEnd.trim())
+                        if (invalidTime) {
+                            Spacer(Modifier.height(6.dp))
+                            Text("请输入 24 小时制格式（如 23:00）", fontSize = 11.sp, color = WarnAmber)
+                        }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val presets = listOf("23:00" to "08:00", "22:00" to "07:00", "00:00" to "09:00")
@@ -386,7 +414,8 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsCard(title = "绑定电脑") {
+                val onlineCount = devices.count { it.online }
+                SettingsCard(title = if (devices.isEmpty()) "绑定电脑" else "绑定电脑（$onlineCount/${devices.size} 在线）") {
                     Text("在电脑端远程控制页复制 16 位固定码，粘贴到下方绑定", fontSize = 12.sp, color = TextMuted)
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -480,6 +509,7 @@ fun SettingsScreen(
             }
             item { Spacer(Modifier.height(16.dp)) }
         }
+        }
     }
 
     if (pwdDialog) {
@@ -548,7 +578,7 @@ private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> U
         shape = CardShape,
         color = CardWhite,
         border = SoftBorder,
-        modifier = Modifier.fillMaxWidth().softCardShadow(1.5.dp),
+        modifier = Modifier.fillMaxWidth().softCardShadow(1.5.dp).animateContentSize(),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

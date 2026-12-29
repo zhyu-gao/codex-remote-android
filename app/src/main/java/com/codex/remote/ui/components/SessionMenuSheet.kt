@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +58,7 @@ fun SessionMenuSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptic = LocalHapticFeedback.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -184,7 +187,10 @@ fun SessionMenuSheet(
                     shape = InnerCardShape,
                     color = StatusRedBg,
                     border = BorderStroke(1.dp, StatusRedBorder),
-                    modifier = Modifier.fillMaxWidth().clickable { onStop() },
+                    modifier = Modifier.fillMaxWidth().clip(InnerCardShape).clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onStop()
+                    },
                 ) {
                     Text(
                         "■ 停止当前任务",
@@ -204,9 +210,13 @@ fun SessionMenuSheet(
 
 @Composable
 private fun MenuRow(title: String, subtitle: String, onClick: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 13.dp, vertical = 11.dp),
+        modifier = Modifier.fillMaxWidth().clickable {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        }.padding(horizontal = 13.dp, vertical = 11.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = TextMain)
@@ -235,11 +245,15 @@ private fun ActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
     Surface(
         shape = InnerCardShape,
         color = SurfaceElevated,
         border = SoftBorder,
-        modifier = modifier.clickable { onClick() },
+        modifier = modifier.clip(InnerCardShape).clickable {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 11.dp)) {
             Box(
@@ -277,11 +291,15 @@ private fun ChoiceChip(
     activeBorder: Color? = null,
     onClick: () -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
     Surface(
         shape = PillShape,
         color = if (selected) activeBg else StatusSlateBg,
         border = if (selected && activeBorder != null) BorderStroke(1.dp, activeBorder) else null,
-        modifier = Modifier.clickable(enabled = enabled) { onClick() },
+        modifier = Modifier.clip(PillShape).clickable(enabled = enabled) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
     ) {
         Text(
             label,

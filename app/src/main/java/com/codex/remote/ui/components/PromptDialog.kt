@@ -14,8 +14,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +72,7 @@ fun PromptDialog(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val promptId = prompt.str("id")
     val kind = prompt.str("kind")
     val structured = prompt.bool("structured") == true
@@ -109,6 +112,7 @@ fun PromptDialog(
     }
 
     fun replyPrompt(decision: String, extra: JsonObject = JsonObject(emptyMap())) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val map = LinkedHashMap<String, JsonElement>()
         map["promptId"] = JsonPrimitive(promptId)
         map["decision"] = JsonPrimitive(decision)

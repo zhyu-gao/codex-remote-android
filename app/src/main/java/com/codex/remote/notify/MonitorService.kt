@@ -24,6 +24,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -34,7 +36,14 @@ import kotlinx.serialization.json.JsonObject
  */
 class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val runningMutex = Mutex()
+    private val notifiedMutex = Mutex()
+    private val notifiedPrompts = HashMap<String, Long>()
+    private val lastRunning = HashMap<String, Boolean>()
+    private val localSendAt = HashMap<String, Long>()
     private var completionJob: Job? = null
+    private var signalJob: Job? = null
+    private var promptWatchJob: Job? = null
     private var approvalJob: Job? = null
 
     override fun onCreate() {
@@ -63,12 +72,16 @@ class MonitorService : Service() {
         bridge.setMonitorMode(true)
         bridge.start()
         if (completionJob?.isActive != true) completionJob = scope.launch { completionLoop(bridge) }
+        if (signalJob?.isActive != true) signalJob = scope.launch { signalLoop(bridge) }
+        if (promptWatchJob?.isActive != true) promptWatchJob = scope.launch { promptWatchLoop(bridge) }
         if (approvalJob?.isActive != true) approvalJob = scope.launch { approvalLoop(bridge) }
         return START_STICKY
     }
 
     override fun onDestroy() {
         completionJob?.cancel()
+        signalJob?.cancel()
+        promptWatchJob?.cancel()
         approvalJob?.cancel()
         (application as? App)?.container?.bridge?.setMonitorMode(false)
         scope.cancel()
@@ -77,40 +90,98 @@ class MonitorService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private suspend fun observeRunning(
+        bridge: RemoteBridge,
+        dev: DeviceInfo,
+        sessionId: String,
+        title: String,
+        running: Boolean,
+        fromSnapshot: Boolean,
+        fromSend: Boolean = false,
+    ) {
+        if (sessionId.isEmpty()) return
+        val key = AppVisibility.key(dev.id, sessionId)
+        val now = System.currentTimeMillis()
+        val shouldNotify = runningMutex.withLock {
+            val prev = lastRunning[key]
+            if (running) {
+                lastRunning[key] = true
+                if (fromSend) localSendAt[key] = now else localSendAt.remove(key)
+                return@withLock false
+            }
+            val sentAt = localSendAt[key]
+            if (fromSnapshot && sentAt != null && now - sentAt < 3_500L) {
+                // Ignore a stale snapshot produced before a just-sent turn entered active state.
+                return@withLock false
+            }
+            localSendAt.remove(key)
+            lastRunning[key] = false
+            prev == true
+        }
+        if (shouldNotify) {
+            val viewing = AppVisibility.foreground && AppVisibility.visibleChatKey == key
+            if (!viewing) {
+                val safeTitle = title.ifEmpty {
+                    dev.recent.firstOrNull { it.str("id") == sessionId }?.str("title").orEmpty()
+                }.ifEmpty { "未命名会话" }
+                scope.launch { notifyCompletion(bridge, dev, sessionId, safeTitle, key) }
+            }
+        }
+    }
+
+    private suspend fun signalLoop(bridge: RemoteBridge) {
+        bridge.runningSignals.collect { sig ->
+            try {
+                val dev = bridge.getDevice(sig.deviceId) ?: return@collect
+                observeRunning(
+                    bridge = bridge,
+                    dev = dev,
+                    sessionId = sig.sessionId,
+                    title = sig.title,
+                    running = sig.running,
+                    fromSnapshot = false,
+                    fromSend = sig.fromSend,
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private suspend fun completionLoop(bridge: RemoteBridge) {
-        val lastRunning = HashMap<String, Boolean>()
-        while (currentCoroutineContext().isActive) {
+        bridge.snapshotSeq.collect { seq ->
+            if (seq == 0L) return@collect
             try {
                 for (dev in bridge.devices.value) {
                     if (!dev.online) continue
                     for (s in dev.recent) {
                         val sid = s.str("id")
                         if (sid.isEmpty()) continue
-                        val key = AppVisibility.key(dev.id, sid)
-                        val running = s.bool("running") == true
-                        val prev = lastRunning[key]
-                        lastRunning[key] = running
-                        if (prev == true && !running) {
-                            val viewing = AppVisibility.foreground && AppVisibility.visibleChatKey == key
-                            if (!viewing) {
-                                val title = s.str("title").ifEmpty { "未命名会话" }
-                                scope.launch { notifyCompletion(bridge, dev, sid, title, key) }
-                            }
-                        }
+                        observeRunning(
+                            bridge = bridge,
+                            dev = dev,
+                            sessionId = sid,
+                            title = s.str("title"),
+                            running = s.bool("running") == true,
+                            fromSnapshot = true,
+                        )
                     }
                 }
             } catch (_: Exception) {
             }
-            delay(1200)
         }
     }
 
     private suspend fun notifyCompletion(bridge: RemoteBridge, dev: DeviceInfo, sessionId: String, title: String, key: String) {
         var preview = ""
         var needsAnswer = false
+        var resolvedTitle = title
         try {
             val res = bridge.rawCommand(dev.id, dev.instanceId, sessionId, action = "getSession", timeoutMs = 8_000).await()
-            val msgs = res.obj("session")?.arr("messages") ?: emptyList()
+            val sessionObj = res.obj("session")
+            if (resolvedTitle.isBlank() || resolvedTitle == "未命名会话") {
+                resolvedTitle = sessionObj?.str("title").orEmpty().ifEmpty { resolvedTitle }
+            }
+            val msgs = sessionObj?.arr("messages") ?: emptyList()
             var lastRelevant: JsonObject? = null
             for (el in msgs) {
                 val m = el as? JsonObject ?: continue
@@ -123,7 +194,7 @@ class MonitorService : Service() {
         }
         // User may already be looking at this chat by the time the preview arrives.
         if (AppVisibility.foreground && AppVisibility.visibleChatKey == key) return
-        val heading = if (needsAnswer) "任务需要你回答：$title" else "任务已完成：$title"
+        val heading = if (needsAnswer) "任务需要你回答：$resolvedTitle" else "任务已完成：$resolvedTitle"
         val body = when {
             needsAnswer && preview.isNotEmpty() -> preview
             needsAnswer -> "请打开 App 查看并回答问题"
@@ -133,69 +204,157 @@ class MonitorService : Service() {
         Notifier.notifyTaskDone(this, dev.id, sessionId, heading, body)
     }
 
+    private suspend fun processPrompts(
+        dev: DeviceInfo,
+        sid: String,
+        title: String,
+        prompts: List<JsonObject>,
+    ) {
+        val key = AppVisibility.key(dev.id, sid)
+        val ids = prompts.mapNotNull { it.strOrNull("id") }.filter { it.isNotEmpty() }.toSet()
+        val staleIds = ArrayList<String>()
+        val freshPrompts = ArrayList<JsonObject>()
+        val viewing = AppVisibility.foreground && AppVisibility.visibleChatKey == key
+        notifiedMutex.withLock {
+            pruneOld(notifiedPrompts)
+            val it = notifiedPrompts.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (e.key.startsWith("$key|")) {
+                    val pid = e.key.substringAfterLast('|')
+                    if (pid !in ids) {
+                        staleIds.add(pid)
+                        it.remove()
+                    }
+                }
+            }
+            if (!viewing) {
+                val now = System.currentTimeMillis()
+                for (p in prompts) {
+                    val pid = p.strOrNull("id") ?: continue
+                    val idKey = "$key|$pid"
+                    if (notifiedPrompts.containsKey(idKey)) continue
+                    notifiedPrompts[idKey] = now
+                    freshPrompts.add(p)
+                }
+            }
+        }
+        for (pid in staleIds) {
+            Notifier.clearApprovalNotification(this, dev.id, sid, pid)
+        }
+        for (p in freshPrompts) {
+            val pid = p.strOrNull("id") ?: continue
+            val kind = p.str("kind")
+            val kindLabel = when (kind) {
+                "questions" -> "需要你回答问题"
+                "command" -> "请求执行命令"
+                "file" -> "请求修改文件"
+                "permissions" -> "请求额外权限"
+                else -> "等待授权"
+            }
+            val rawDetail = p.str("heading")
+                .ifEmpty { p.str("reason") }
+                .ifEmpty { (p.arr("questions")?.firstOrNull() as? JsonObject)?.str("title").orEmpty() }
+                .ifEmpty { p.str("details").lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty() }
+            val detail = if (rawDetail.length > 90) rawDetail.take(90) + "…" else rawDetail
+            val body = if (detail.isNotEmpty()) "$kindLabel：$detail" else kindLabel
+            Notifier.notifyApproval(
+                context = this,
+                deviceId = dev.id,
+                sessionId = sid,
+                title = "需要审批：${title.ifEmpty { "未命名会话" }}",
+                body = body,
+                promptId = pid,
+                allow = p.bool("allow") == true,
+                deny = p.bool("deny") == true,
+            )
+        }
+    }
+
+    private suspend fun promptWatchLoop(bridge: RemoteBridge) {
+        bridge.pendingPrompts.collect { map ->
+            try {
+                for ((key, prompts) in map) {
+                    val sep = key.indexOf('|')
+                    if (sep <= 0 || sep >= key.length - 1) continue
+                    val deviceId = key.substring(0, sep)
+                    val sid = key.substring(sep + 1)
+                    val dev = bridge.getDevice(deviceId) ?: continue
+                    val title = dev.recent.firstOrNull { it.str("id") == sid }?.str("title").orEmpty()
+                    processPrompts(dev, sid, title, prompts)
+                }
+                val cleared = ArrayList<Triple<String, String, String>>()
+                notifiedMutex.withLock {
+                    val it = notifiedPrompts.entries.iterator()
+                    while (it.hasNext()) {
+                        val e = it.next()
+                        val lastSep = e.key.lastIndexOf('|')
+                        if (lastSep <= 0) continue
+                        val sessionKey = e.key.substring(0, lastSep)
+                        if (sessionKey !in map) {
+                            val sep = sessionKey.indexOf('|')
+                            if (sep > 0 && sep < sessionKey.length - 1) {
+                                cleared.add(
+                                    Triple(
+                                        sessionKey.substring(0, sep),
+                                        sessionKey.substring(sep + 1),
+                                        e.key.substring(lastSep + 1),
+                                    ),
+                                )
+                            }
+                            it.remove()
+                        }
+                    }
+                }
+                for ((devId, sid, pid) in cleared) {
+                    Notifier.clearApprovalNotification(this, devId, sid, pid)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private suspend fun approvalLoop(bridge: RemoteBridge) {
-        val notified = HashMap<String, Long>()
         while (currentCoroutineContext().isActive) {
             try {
                 if (bridge.connected.value) {
-                    pruneOld(notified)
+                    val knownRunningKeys = runningMutex.withLock {
+                        lastRunning.filterValues { it }.keys.toSet()
+                    }
                     for (dev in bridge.devices.value) {
                         if (!dev.online || dev.kind != "cockpit") continue
-                        val candidates = dev.recent
-                            .filter { it.bool("running") == true }
-                            .filter {
-                                val sid = it.str("id")
-                                !(AppVisibility.foreground && AppVisibility.visibleChatKey == AppVisibility.key(dev.id, sid))
-                            }
-                            .take(2)
-                        for (s in candidates) {
+                        val seen = HashSet<String>()
+                        val candidatePairs = ArrayList<Pair<String, String>>()
+                        for (s in dev.recent) {
                             val sid = s.str("id")
                             if (sid.isEmpty()) continue
                             val key = AppVisibility.key(dev.id, sid)
-                            val title = s.str("title").ifEmpty { "未命名会话" }
+                            if (s.bool("running") == true || key in knownRunningKeys) {
+                                if (AppVisibility.foreground && AppVisibility.visibleChatKey == key) continue
+                                if (seen.add(sid)) candidatePairs.add(sid to s.str("title"))
+                            }
+                        }
+                        val prefix = "${dev.id}|"
+                        for (key in knownRunningKeys) {
+                            if (!key.startsWith(prefix)) continue
+                            val sid = key.removePrefix(prefix)
+                            if (sid.isEmpty() || (AppVisibility.foreground && AppVisibility.visibleChatKey == key)) continue
+                            if (seen.add(sid)) candidatePairs.add(sid to "")
+                        }
+                        for ((sid, rawTitle) in candidatePairs.take(6)) {
+                            val title = rawTitle.ifEmpty { "未命名会话" }
                             val prompts = try {
                                 val res = bridge.rawCommand(dev.id, dev.instanceId, sid, action = "getControls", timeoutMs = 7_000).await()
+                                if (res.bool("running") == false) {
+                                    observeRunning(bridge, dev, sid, title, false, fromSnapshot = false)
+                                }
                                 res.arr("prompts")?.mapNotNull { it as? JsonObject } ?: emptyList()
                             } catch (_: Exception) {
                                 null
                             }
                             if (prompts == null) continue
                             bridge.setSessionPrompts(dev.id, sid, prompts)
-                            val ids = prompts.mapNotNull { it.strOrNull("id") }.filter { it.isNotEmpty() }.toSet()
-                            val it = notified.entries.iterator()
-                            while (it.hasNext()) {
-                                val e = it.next()
-                                if (e.key.startsWith("$key|") && e.key.substringAfterLast('|') !in ids) it.remove()
-                            }
-                            val viewing = AppVisibility.foreground && AppVisibility.visibleChatKey == key
-                            for (p in prompts) {
-                                val pid = p.strOrNull("id") ?: continue
-                                val idKey = "$key|$pid"
-                                if (notified.containsKey(idKey)) continue
-                                if (viewing) continue
-                                notified[idKey] = System.currentTimeMillis()
-                                val kind = p.str("kind")
-                                val kindLabel = when (kind) {
-                                    "questions" -> "需要你回答问题"
-                                    "command" -> "请求执行命令"
-                                    "file" -> "请求修改文件"
-                                    "permissions" -> "请求额外权限"
-                                    else -> "等待授权"
-                                }
-                                val detail = p.str("heading").ifEmpty { p.str("reason") }
-                                    .ifEmpty { (p.arr("questions")?.firstOrNull() as? JsonObject)?.str("title").orEmpty() }
-                                val body = if (detail.isNotEmpty()) "$kindLabel：$detail" else kindLabel
-                                Notifier.notifyApproval(
-                                    context = this,
-                                    deviceId = dev.id,
-                                    sessionId = sid,
-                                    title = "需要审批：$title",
-                                    body = body,
-                                    promptId = pid,
-                                    allow = p.bool("allow") == true,
-                                    deny = p.bool("deny") == true,
-                                )
-                            }
+                            processPrompts(dev, sid, title, prompts)
                         }
                     }
                 }
