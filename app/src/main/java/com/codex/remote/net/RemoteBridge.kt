@@ -93,6 +93,9 @@ class RemoteBridge(
     private val _reconnecting = MutableStateFlow(false)
     val reconnecting: StateFlow<Boolean> = _reconnecting.asStateFlow()
 
+    private val _lastDisconnectReason = MutableStateFlow("")
+    val lastDisconnectReason: StateFlow<String> = _lastDisconnectReason.asStateFlow()
+
     private val _pendingPrompts = MutableStateFlow<Map<String, List<JsonObject>>>(emptyMap())
     val pendingPrompts: StateFlow<Map<String, List<JsonObject>>> = _pendingPrompts.asStateFlow()
 
@@ -165,16 +168,25 @@ class RemoteBridge(
     private var rawDevices = listOf<JsonObject>()
     private val links = HashMap<String, Link>()
     private var ws: WebSocket? = null
+    private var pendingWs: WebSocket? = null
     private var frameChannel: Channel<String>? = null
     private var frameJob: Job? = null
     private var running = false
     private var isForeground = true
     private var monitorMode = false
     private var reconnectJob: Job? = null
+    private var connectWatchdogJob: Job? = null
+    private var connectStartedAt = 0L
+    private var reconnectAttempts = 0
+    @Volatile
+    private var lastInboundAt = 0L
+    @Volatile
+    private var lastProbeAt = 0L
     private val pending = HashMap<String, PendingReq>()
     private val clientHttp: OkHttpClient = auth.httpClient.newBuilder()
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private fun wsUrl(): String {
@@ -254,11 +266,13 @@ class RemoteBridge(
 
     private fun startOnScope() {
         if (auth.getToken().isEmpty()) return
-        if (ws != null && (currentSocketOpen || connecting)) return
+        if ((ws != null && currentSocketOpen) || (pendingWs != null && connecting)) return
         connecting = true
+        connectStartedAt = System.currentTimeMillis()
         running = true
         reconnectJob?.cancel()
         reconnectJob = null
+        connectWatchdogJob?.cancel()
 
         val req = Request.Builder().url(wsUrl()).build()
         val ch = Channel<String>(Channel.UNLIMITED)
@@ -277,11 +291,18 @@ class RemoteBridge(
                 scope.launch {
                     if (!running || (!isForeground && !monitorMode)) {
                         try { webSocket.close(1000, "inactive") } catch (_: Exception) {}
+                        if (pendingWs === webSocket) pendingWs = null
                         connecting = false
                         return@launch
                     }
+                    connectWatchdogJob?.cancel()
+                    pendingWs = null
                     ws = webSocket
                     connecting = false
+                    reconnectAttempts = 0
+                    val now = System.currentTimeMillis()
+                    lastInboundAt = now
+                    lastProbeAt = now
                     currentSocketOpen = true
                     _reconnecting.value = false
                     _syncing.value = true
@@ -292,6 +313,7 @@ class RemoteBridge(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                lastInboundAt = System.currentTimeMillis()
                 ch.trySend(text)
             }
 
@@ -300,25 +322,47 @@ class RemoteBridge(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                scope.launch { handleSocketClosed(webSocket) }
+                val why = if (reason.isNotBlank()) "连接关闭($code): $reason" else "连接关闭($code)"
+                scope.launch { handleSocketClosed(webSocket, why) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                scope.launch { handleSocketClosed(webSocket) }
+                val why = "连接断开: ${t.message?.take(60) ?: t.javaClass.simpleName}"
+                scope.launch { handleSocketClosed(webSocket, why) }
             }
         }
-        clientHttp.newWebSocket(req, listener)
+        val created = clientHttp.newWebSocket(req, listener)
+        pendingWs = created
+        connectWatchdogJob = scope.launch {
+            delay(20_000L)
+            if (pendingWs === created && connecting) {
+                try { created.cancel() } catch (_: Exception) {}
+                handleSocketClosed(created, "连接握手超时")
+            }
+        }
         emitState()
     }
 
-    private fun handleSocketClosed(closedWs: WebSocket) {
-        if (ws != closedWs) {
-            if (ws == null) connecting = false
+    private fun handleSocketClosed(closedWs: WebSocket, reason: String = "连接中断") {
+        if (pendingWs === closedWs) {
+            pendingWs = null
+            connectWatchdogJob?.cancel()
+        }
+        if (ws !== closedWs) {
+            if (ws == null && pendingWs == null) {
+                connecting = false
+                if (running && (isForeground || monitorMode)) {
+                    _lastDisconnectReason.value = reason
+                    scheduleReconnect(nextBackoffMs())
+                }
+            }
             return
         }
+        connectWatchdogJob?.cancel()
         connecting = false
         currentSocketOpen = false
         ws = null
+        _lastDisconnectReason.value = reason
         for (id in links.keys.toList()) dropLink(id)
         links.clear()
         lastSnapshotDigests.clear()
@@ -326,7 +370,14 @@ class RemoteBridge(
         _connected.value = false
         rejectAllPending("连接中断，正在重连…")
         emitState()
-        scheduleReconnect(3000)
+        scheduleReconnect(nextBackoffMs())
+    }
+
+    private fun nextBackoffMs(): Long {
+        val steps = longArrayOf(2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
+        val idx = reconnectAttempts.coerceAtMost(steps.lastIndex)
+        reconnectAttempts = (reconnectAttempts + 1).coerceAtMost(steps.lastIndex)
+        return steps[idx]
     }
 
     private fun scheduleReconnect(delayMs: Long) {
@@ -339,17 +390,85 @@ class RemoteBridge(
         }
     }
 
+    private fun forceReconnectOnScope(reason: String) {
+        val old = ws
+        val inflight = pendingWs
+        ws = null
+        pendingWs = null
+        connectWatchdogJob?.cancel()
+        connecting = false
+        currentSocketOpen = false
+        reconnectAttempts = 0
+        _lastDisconnectReason.value = reason
+        try { old?.cancel() } catch (_: Exception) {}
+        try { inflight?.cancel() } catch (_: Exception) {}
+        for (id in links.keys.toList()) dropLink(id)
+        links.clear()
+        lastSnapshotDigests.clear()
+        _connected.value = false
+        _syncing.value = false
+        rejectAllPending(reason)
+        emitState()
+        startOnScope()
+    }
+
+    /** Called when Android reports a usable network (e.g. Wi-Fi <-> 5G handoff). */
+    fun onNetworkAvailable() {
+        scope.launch {
+            if (auth.getToken().isEmpty() || (!isForeground && !monitorMode)) return@launch
+            running = true
+            reconnectAttempts = 0
+            reconnectJob?.cancel()
+            val now = System.currentTimeMillis()
+            if (ws == null || !currentSocketOpen) {
+                if (!connecting) startOnScope()
+                else if (now - connectStartedAt > 3_000L) forceReconnectOnScope("网络切换，正在重连…")
+            } else if (now - lastInboundAt > 25_000L) {
+                // Probe silently first; watchdog forces reconnect if gateway doesn't respond.
+                lastProbeAt = now
+                wsSendJson(buildJsonObject { put("type", "refresh") })
+            }
+        }
+    }
+
+    /** Called by MonitorService watchdog to recover from silent NAT/Doze drops. */
+    fun ensureAlive() {
+        scope.launch {
+            if (auth.getToken().isEmpty() || (!isForeground && !monitorMode)) return@launch
+            running = true
+            if (ws == null || !currentSocketOpen) {
+                if (!connecting) {
+                    reconnectJob?.cancel()
+                    startOnScope()
+                }
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            if (lastProbeAt > lastInboundAt && now - lastProbeAt > 15_000L) {
+                forceReconnectOnScope("心跳无响应，正在重连…")
+            } else if (now - lastInboundAt > 50_000L) {
+                lastProbeAt = now
+                wsSendJson(buildJsonObject { put("type", "refresh") })
+            }
+        }
+    }
+
     fun stop(clearCachedDevices: Boolean = false) {
         scope.launch {
             running = false
             connecting = false
+            reconnectAttempts = 0
             reconnectJob?.cancel()
+            connectWatchdogJob?.cancel()
             val old = ws
+            val inflight = pendingWs
             ws = null
+            pendingWs = null
             currentSocketOpen = false
             _reconnecting.value = false
             _syncing.value = false
             try { old?.close(1000, "stop") } catch (_: Exception) {}
+            try { inflight?.cancel() } catch (_: Exception) {}
             for (id in links.keys.toList()) dropLink(id)
             links.clear()
             lastSnapshotDigests.clear()
@@ -367,11 +486,17 @@ class RemoteBridge(
     fun onAppShow() {
         scope.launch {
             isForeground = true
+            reconnectAttempts = 0
             if (auth.getToken().isEmpty()) return@launch
             if (rawDevices.isEmpty()) loadCachedDevices()
-            if (ws == null || !currentSocketOpen) startOnScope()
-            else {
+            val now = System.currentTimeMillis()
+            if (ws == null || !currentSocketOpen) {
+                if (!connecting) startOnScope()
+            } else if (lastProbeAt > lastInboundAt && now - lastProbeAt > 12_000L) {
+                forceReconnectOnScope("连接已失效，正在重建…")
+            } else {
                 _syncing.value = true
+                lastProbeAt = now
                 wsSendJson(buildJsonObject { put("type", "refresh") })
                 sendInner(buildJsonObject { put("type", "phone.refresh") })
             }

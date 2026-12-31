@@ -4,7 +4,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.codex.remote.App
@@ -45,10 +50,18 @@ class MonitorService : Service() {
     private var signalJob: Job? = null
     private var promptWatchJob: Job? = null
     private var approvalJob: Job? = null
+    private var keepaliveJob: Job? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
         Notifier.ensureChannels(this)
+        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        wakeLock = (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "codexremote:keepalive")
+            ?.apply { setReferenceCounted(false) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -75,17 +88,74 @@ class MonitorService : Service() {
         if (signalJob?.isActive != true) signalJob = scope.launch { signalLoop(bridge) }
         if (promptWatchJob?.isActive != true) promptWatchJob = scope.launch { promptWatchLoop(bridge) }
         if (approvalJob?.isActive != true) approvalJob = scope.launch { approvalLoop(bridge) }
+        if (keepaliveJob?.isActive != true) keepaliveJob = scope.launch { keepaliveLoop(bridge) }
+        registerNetworkCallback(bridge)
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val app = application as? App
+        if (app?.container?.auth?.getToken()?.isNotEmpty() == true) {
+            start(applicationContext)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        unregisterNetworkCallback()
         completionJob?.cancel()
         signalJob?.cancel()
         promptWatchJob?.cancel()
         approvalJob?.cancel()
+        keepaliveJob?.cancel()
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         (application as? App)?.container?.bridge?.setMonitorMode(false)
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun pulseWakeLock(timeoutMs: Long = 10_000L) {
+        runCatching { wakeLock?.acquire(timeoutMs) }
+    }
+
+    private fun registerNetworkCallback(bridge: RemoteBridge) {
+        if (networkCallback != null) return
+        val cm = connectivityManager ?: return
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                pulseWakeLock(10_000L)
+                bridge.onNetworkAvailable()
+            }
+        }
+        try {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            connectivityManager?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun keepaliveLoop(bridge: RemoteBridge) {
+        while (currentCoroutineContext().isActive) {
+            delay(25_000L)
+            try {
+                if (!bridge.connected.value) pulseWakeLock(10_000L)
+                bridge.ensureAlive()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

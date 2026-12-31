@@ -61,6 +61,9 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
     val devices by bridge.devices.collectAsStateWithLifecycle()
+    val wsConnected by bridge.connected.collectAsStateWithLifecycle()
+    val wsReconnecting by bridge.reconnecting.collectAsStateWithLifecycle()
+    val lastDisconnect by bridge.lastDisconnectReason.collectAsStateWithLifecycle()
     val theme by settings.themeFlow.collectAsStateWithLifecycle()
     val accent by settings.accentColorFlow.collectAsStateWithLifecycle()
     val fontMode by settings.chatFontScaleFlow.collectAsStateWithLifecycle()
@@ -404,6 +407,35 @@ fun SettingsScreen(
                     HealthRow("审批请求提醒渠道", notifHealth.approvalEnabled)
                     HealthRow("任务完成提醒渠道", notifHealth.taskDoneEnabled)
                     HealthRow("电池优化白名单（后台保活）", notifHealth.ignoringBatteryOpt, warnWhenFalse = true)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("长连接状态", fontSize = 12.5.sp, color = TextMain, modifier = Modifier.weight(1f))
+                        val (connLabel, connBg, connFg) = when {
+                            wsConnected -> Triple("已连接", StatusGreenBg, StatusGreenText)
+                            wsReconnecting -> Triple("重连中", StatusAmberBg, StatusAmberText)
+                            else -> Triple("未连接", StatusRedBg, StatusRedText)
+                        }
+                        StatusPill(connLabel, connBg, connFg, fontSize = 10.5.sp)
+                    }
+                    if (lastDisconnect.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = StatusAmberBg,
+                            border = BorderStroke(1.dp, StatusAmberBorder),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        ) {
+                            Text(
+                                "最近断连：$lastDisconnect",
+                                fontSize = 11.sp,
+                                color = StatusAmberText,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Surface(
@@ -470,6 +502,13 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "提示：部分定制系统会在息屏后冻结后台网络。请在多任务界面锁定本应用，并关闭省电策略或开启自启动。",
+                        fontSize = 11.sp,
+                        color = TextMuted,
+                        lineHeight = 16.sp,
+                    )
                 }
             }
 
